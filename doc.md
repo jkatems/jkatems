@@ -341,10 +341,29 @@ Descripteur runtime LLVM V0:
 Gestion memoire actuelle:
 
 - le champ `data` est alloue via `jkt_tensor_alloc` dans `jkatems_runtime` ;
+- chaque allocation Tensor possede un en-tete runtime cache avec `ref_count` et taille allouee ;
 - un echec d'allocation affiche `runtime error: allocation Tensor impossible` puis termine avec `exit(1)` ;
-- les buffers possedes par une fonction sont liberes via `jkt_tensor_free` avant `return` ;
+- les copies entre descripteurs Tensor passent par `jkt_tensor_copy`, qui valide dtype, storage, rank, shape et taille avant `memcpy` ;
+- `jkt_tensor_retain` incremente le compteur de references d'un buffer Tensor ;
+- les buffers possedes par une fonction sont liberes via `jkt_tensor_release` avant `return` ;
+- `jkt_tensor_release` decremente le compteur de references, libere le buffer quand il tombe a zero, puis remet `data` a `null` ;
+- `jkt_tensor_ref_count` expose le compteur pour diagnostics runtime ;
+- `jkt_tensor_live_allocations`, `jkt_tensor_live_bytes`, `jkt_tensor_total_allocation_count` et `jkt_tensor_total_free_count` exposent les compteurs memoire Tensor ;
+- `jkt_runtime_diagnostics` affiche aussi un resume `tensor_memory` avec allocations vivantes, bytes vivants, totaux alloc/free, retains, releases, copies et assignations ;
+- l'arena CPU V0 garde en cache les buffers Tensor liberes par `jkt_tensor_release` et les reutilise pour les prochaines allocations de meme taille ;
+- le backend LLVM cree une arena par fonction avec `jkt_arena_create`, alloue les buffers Tensor via `jkt_tensor_alloc_in_arena`, puis detruit l'arena apres le cleanup local ;
+- `jkt_runtime_diagnostics` affiche aussi `tensor_arena` avec blocs caches, bytes caches, allocations systeme, frees systeme et reutilisations ;
+- `jkt_arena_create`, `jkt_arena_reset` et `jkt_arena_destroy` existent comme API runtime V0 ; `NULL` cible l'arena CPU globale par defaut ;
+- l'assignation locale `x = y` entre Tensor compatibles appelle `jkt_tensor_assign`, partage le buffer de `y` et incremente son compteur de references ;
+- l'ownership interprocedural V0 considere les parametres Tensor comme empruntes par la fonction appelee ;
+- les arguments Tensor sont verifies contre la signature appelee pendant le lowering IR ;
+- les retours Tensor sont possedes par l'appelant via pointeur de sortie cache ;
+- les retours Tensor restent en copie profonde via `jkt_tensor_copy` pour ne pas retourner un alias vers un buffer local relache au retour ;
+- `return tensor(...)`, `return variable_tensor` et `return operation_tensor` utilisent le type Tensor de retour comme contexte de verification ;
+- l'analyse statique de lifetime V0 rejette les Tensor possedes declares dans une branche `if/else` ou un corps de boucle, car leur descripteur ne domine pas encore tous les chemins de nettoyage LLVM ;
+- pour modifier un Tensor dans une branche ou une boucle, declare-le avant la portee puis utilise une assignation Tensor compatible dans la portee ;
 - le descripteur reste local a la fonction ;
-- il n'y a pas encore de reference counting, arena ou reutilisation avancee de buffers.
+- il n'y a pas encore de moves/borrows avances, d'analyse de lifetime avancee ou de planification avancee de buffers.
 
 ## 14. Kernels Tensor CPU
 
@@ -540,7 +559,8 @@ API runtime publique V0:
 - `jkt_runtime_version` ;
 - `jkt_runtime_diagnostics` ;
 - `jkt_runtime_error` ;
-- `jkt_tensor_alloc` / `jkt_tensor_free` ;
+- `jkt_arena_create` / `jkt_arena_reset` / `jkt_arena_destroy` ;
+- `jkt_tensor_alloc` / `jkt_tensor_alloc_in_arena` / `jkt_tensor_free` / `jkt_tensor_retain` / `jkt_tensor_release` / `jkt_tensor_ref_count` / `jkt_tensor_live_allocations` / `jkt_tensor_live_bytes` / `jkt_tensor_total_allocation_count` / `jkt_tensor_total_free_count` / `jkt_tensor_copy` / `jkt_tensor_assign` ;
 - `jkt_tensor_print` ;
 - `jkt_tensor_matmul` / `jkt_tensor_relu` / `jkt_tensor_softmax` ;
 - `jkt_print_*` ;

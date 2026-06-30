@@ -35,9 +35,17 @@ Objectif:
 
 Sous-etapes:
 
-- [ ] Definir regles ownership/move/copy des Tensor.
-- [ ] Ajouter reference counting ou ownership interprocedural.
-- [ ] Ajouter diagnostics de lifetime.
+- [x] Definir ownership local V0: chaque Tensor local possede son buffer `data`.
+- [x] Centraliser les copies Tensor via `jkt_tensor_copy`.
+- [x] Centraliser la liberation Tensor via `jkt_tensor_release`, avec mise a `null` du champ `data`.
+- [x] Ajouter un socle reference counting runtime pour les allocations Tensor.
+- [x] Connecter le reference counting aux alias Tensor locaux via assignation `x = y`.
+- [x] Definir l'ownership interprocedural V0: parametres Tensor empruntes, retours Tensor possedes par l'appelant.
+- [x] Verifier les arguments Tensor contre la signature appelee pendant le lowering IR.
+- [x] Verifier les retours Tensor contre la signature courante et permettre `return tensor(...)`.
+- [x] Ajouter diagnostics runtime memoire Tensor: allocations vivantes, bytes vivants, totaux alloc/free.
+- [x] Ajouter diagnostics statiques de lifetime V0: rejet des Tensor possedes dans branches/boucles non dominees.
+- [ ] Ajouter analyse statique de lifetime avancee: chemins de controle complets, moves/borrows et alias interproceduraux avances.
 - [ ] Ajouter tests de branches/retours avec Tensor.
 
 ## 3. Arena CPU et reutilisation de buffers
@@ -48,10 +56,12 @@ Objectif:
 
 Sous-etapes:
 
-- [ ] Ajouter arena CPU dans `jkatems_runtime`.
-- [ ] Ajouter API `jkt_arena_create/reset/destroy`.
-- [ ] Connecter les temporaires Tensor a l'arena.
-- [ ] Mesurer le nombre d'allocations.
+- [x] Ajouter arena CPU V0 dans `jkatems_runtime`.
+- [x] Ajouter API `jkt_arena_create/reset/destroy`.
+- [x] Connecter les allocations Tensor au cache arena CPU exact-size.
+- [x] Mesurer allocations, frees, bytes vivants, blocs caches et reutilisations.
+- [x] Ajouter arena V0 par fonction dans le LLVM genere.
+- [ ] Ajouter planification avancee de reutilisation de buffers temporaires.
 
 ## 4. Shapes dynamiques
 

@@ -34,6 +34,8 @@ pub enum IrStmt {
     },
     Assign {
         name: String,
+        ty: IrType,
+        tensor: Option<TensorInfo>,
         value: IrExpr,
     },
     Expr(IrExpr),
@@ -290,6 +292,7 @@ struct Lowerer {
     diagnostics: DiagnosticBag,
     signatures: HashMap<String, FunctionSignature>,
     loop_depth: usize,
+    tensor_lifetime_scope_depth: usize,
 }
 
 impl Lowerer {
@@ -439,7 +442,7 @@ impl Lowerer {
             let Some(info) = self.value_info_from_type(&param.ty) else {
                 continue;
             };
-            scope.define(param.name.clone(), info.clone(), param.span);
+            scope.define_param(param.name.clone(), info.clone(), param.span);
             params.push(IrParam {
                 name: param.name.clone(),
                 ty: info.ty,
@@ -448,7 +451,9 @@ impl Lowerer {
         }
 
         for stmt in &function.body.statements {
-            if let Some(stmt) = self.lower_statement(stmt, &mut scope, return_type) {
+            if let Some(stmt) =
+                self.lower_statement(stmt, &mut scope, return_type, return_info.tensor.as_ref())
+            {
                 let terminates = stmt_always_returns(&stmt);
                 body.push(stmt);
                 if terminates {
@@ -540,11 +545,15 @@ impl Lowerer {
         stmt: &Statement,
         scope: &mut Scope,
         return_type: IrType,
+        return_tensor: Option<&TensorInfo>,
     ) -> Option<IrStmt> {
         match stmt {
             Statement::Const(decl) => {
                 let info = self.value_info_from_type(&decl.ty)?;
                 let ty = info.ty;
+                if ty == IrType::Tensor && !self.ensure_tensor_lifetime_scope(decl.span) {
+                    return None;
+                }
                 let value = if ty == IrType::Tensor {
                     let tensor = info.tensor.as_ref()?;
                     self.lower_tensor_value(&decl.value, tensor, scope, decl.span)?
@@ -565,6 +574,11 @@ impl Lowerer {
                 (Some(_), IrType::Void) => {
                     self.unsupported(*span, "return avec valeur dans fonction Void", "");
                     None
+                }
+                (Some(value), IrType::Tensor) => {
+                    let tensor = return_tensor?;
+                    let value = self.lower_tensor_value(value, tensor, scope, *span)?;
+                    Some(IrStmt::Return(Some(value)))
                 }
                 (Some(value), expected) => {
                     let value = self.lower_expr(value, scope, Some(expected))?;
@@ -619,18 +633,25 @@ impl Lowerer {
                 }
 
                 let mut then_scope = scope.clone();
+                self.tensor_lifetime_scope_depth += 1;
                 let then_body = self.lower_statement_sequence(
                     &then_branch.statements,
                     &mut then_scope,
                     return_type,
+                    return_tensor,
                 );
+                self.tensor_lifetime_scope_depth -= 1;
                 let else_body = if let Some(else_branch) = else_branch {
                     let mut else_scope = scope.clone();
-                    self.lower_statement_sequence(
+                    self.tensor_lifetime_scope_depth += 1;
+                    let else_body = self.lower_statement_sequence(
                         &else_branch.statements,
                         &mut else_scope,
                         return_type,
-                    )
+                        return_tensor,
+                    );
+                    self.tensor_lifetime_scope_depth -= 1;
+                    else_body
                 } else {
                     Vec::new()
                 };
@@ -662,8 +683,14 @@ impl Lowerer {
                 let update = self.lower_assignment(update, &mut loop_scope)?;
                 let mut body_scope = loop_scope.clone();
                 self.loop_depth += 1;
-                let body =
-                    self.lower_statement_sequence(&body.statements, &mut body_scope, return_type);
+                self.tensor_lifetime_scope_depth += 1;
+                let body = self.lower_statement_sequence(
+                    &body.statements,
+                    &mut body_scope,
+                    return_type,
+                    return_tensor,
+                );
+                self.tensor_lifetime_scope_depth -= 1;
                 self.loop_depth -= 1;
 
                 Some(IrStmt::For {
@@ -690,8 +717,14 @@ impl Lowerer {
 
                 let mut body_scope = scope.clone();
                 self.loop_depth += 1;
-                let body =
-                    self.lower_statement_sequence(&body.statements, &mut body_scope, return_type);
+                self.tensor_lifetime_scope_depth += 1;
+                let body = self.lower_statement_sequence(
+                    &body.statements,
+                    &mut body_scope,
+                    return_type,
+                    return_tensor,
+                );
+                self.tensor_lifetime_scope_depth -= 1;
                 self.loop_depth -= 1;
 
                 Some(IrStmt::While { condition, body })
@@ -718,6 +751,9 @@ impl Lowerer {
     fn lower_var_decl(&mut self, decl: &VarDecl, scope: &mut Scope) -> Option<IrStmt> {
         let info = self.value_info_from_type(&decl.ty)?;
         let ty = info.ty;
+        if ty == IrType::Tensor && !self.ensure_tensor_lifetime_scope(decl.span) {
+            return None;
+        }
         let Some(initializer) = &decl.initializer else {
             self.diagnostics.error(
                 Some(decl.span),
@@ -742,7 +778,7 @@ impl Lowerer {
     }
 
     fn lower_assignment(&mut self, assignment: &Assignment, scope: &mut Scope) -> Option<IrStmt> {
-        let Some(expected) = scope.lookup(&assignment.target) else {
+        let Some(entry) = scope.lookup_entry(&assignment.target) else {
             self.diagnostics.error(
                 Some(assignment.span),
                 format!("variable `{}` inconnue dans l'IR", assignment.target),
@@ -750,19 +786,40 @@ impl Lowerer {
             );
             return None;
         };
-        if expected.ty == IrType::Tensor {
-            self.unsupported(
-                assignment.span,
-                "assignation Tensor non supportee par LLVM IR V0",
-                "declare un nouveau Tensor local avec tensor(...) pour ce jalon",
-            );
-            return None;
-        }
-        let value = self.lower_expr(&assignment.value, scope, Some(expected.ty))?;
+        let expected = entry.info;
+        let value = if expected.ty == IrType::Tensor {
+            if !entry.tensor_assignable {
+                self.unsupported(
+                    assignment.span,
+                    "assignation Tensor sur parametre emprunte non supportee par LLVM IR V0",
+                    "assigne uniquement des Tensor locaux possedes pour ce jalon",
+                );
+                return None;
+            }
+            let tensor = expected.tensor.as_ref()?;
+            self.lower_tensor_value(&assignment.value, tensor, scope, assignment.span)?
+        } else {
+            self.lower_expr(&assignment.value, scope, Some(expected.ty))?
+        };
         Some(IrStmt::Assign {
             name: assignment.target.clone(),
+            ty: expected.ty,
+            tensor: expected.tensor,
             value,
         })
+    }
+
+    fn ensure_tensor_lifetime_scope(&mut self, span: Span) -> bool {
+        if self.tensor_lifetime_scope_depth == 0 {
+            return true;
+        }
+
+        self.diagnostics.error(
+            Some(span),
+            "Tensor local possede dans une portee conditionnelle ou iterative non supporte par LLVM IR V0",
+            Some("declare le Tensor avant la branche/boucle, puis assigne-le dans la portee si necessaire"),
+        );
+        false
     }
 
     fn lower_statement_sequence(
@@ -770,10 +827,11 @@ impl Lowerer {
         statements: &[Statement],
         scope: &mut Scope,
         return_type: IrType,
+        return_tensor: Option<&TensorInfo>,
     ) -> Vec<IrStmt> {
         let mut lowered = Vec::new();
         for stmt in statements {
-            if let Some(stmt) = self.lower_statement(stmt, scope, return_type) {
+            if let Some(stmt) = self.lower_statement(stmt, scope, return_type, return_tensor) {
                 let terminates = stmt_terminates_block(&stmt);
                 lowered.push(stmt);
                 if terminates {
@@ -1098,7 +1156,26 @@ impl Lowerer {
 
         let mut lowered_args = Vec::new();
         for (arg, expected) in args.iter().zip(signature.params.iter()) {
-            lowered_args.push(self.lower_expr(arg, scope, Some(expected.ty))?);
+            let lowered = self.lower_expr(arg, scope, Some(expected.ty))?;
+            if expected.ty == IrType::Tensor {
+                if lowered.ty != IrType::Tensor {
+                    self.diagnostics.error(
+                        Some(arg.span()),
+                        format!("argument Tensor attendu, recu {}", lowered.ty),
+                        Some("la signature appelee emprunte un Tensor compatible"),
+                    );
+                    return None;
+                }
+                if lowered.tensor != expected.tensor {
+                    self.diagnostics.error(
+                        Some(arg.span()),
+                        "argument Tensor incompatible avec la signature appelee",
+                        Some("verifie element, shape et storage du parametre Tensor"),
+                    );
+                    return None;
+                }
+            }
+            lowered_args.push(lowered);
         }
 
         Some(IrExpr {
@@ -1572,6 +1649,14 @@ impl Lowerer {
             );
             return None;
         }
+        if value.tensor.as_ref() != Some(expected) {
+            self.diagnostics.error(
+                Some(initializer.span()),
+                "Tensor incompatible avec le type attendu",
+                Some("verifie element, shape et storage du Tensor"),
+            );
+            return None;
+        }
         Some(value)
     }
 
@@ -1624,17 +1709,47 @@ impl CapturedDecl {
 
 #[derive(Clone, Default)]
 struct Scope {
-    values: HashMap<String, (IrValueInfo, Span)>,
+    values: HashMap<String, ScopeEntry>,
 }
 
 impl Scope {
     fn define(&mut self, name: String, info: IrValueInfo, span: Span) {
-        self.values.insert(name, (info, span));
+        self.values.insert(
+            name,
+            ScopeEntry {
+                info,
+                span,
+                tensor_assignable: true,
+            },
+        );
+    }
+
+    fn define_param(&mut self, name: String, info: IrValueInfo, span: Span) {
+        self.values.insert(
+            name,
+            ScopeEntry {
+                info,
+                span,
+                tensor_assignable: false,
+            },
+        );
     }
 
     fn lookup(&self, name: &str) -> Option<IrValueInfo> {
-        self.values.get(name).map(|(info, _)| info.clone())
+        self.lookup_entry(name).map(|entry| entry.info)
     }
+
+    fn lookup_entry(&self, name: &str) -> Option<ScopeEntry> {
+        self.values.get(name).cloned()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ScopeEntry {
+    info: IrValueInfo,
+    #[allow(dead_code)]
+    span: Span,
+    tensor_assignable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2020,6 +2135,62 @@ mod tests {
     }
 
     #[test]
+    fn lowers_tensor_return_literal_with_interprocedural_ownership() {
+        let module = lower(
+            r#"
+            fun make_values() -> Tensor<Int32, shape=[2, 2]> {
+                return tensor(1, 2, 3, 4)
+            }
+
+            fun main() -> Int32 {
+                values: Tensor<Int32, shape=[2, 2]> = make_values()
+                print(values)
+                return 0
+            }
+            "#,
+        )
+        .expect("IR lowering should use return Tensor context");
+
+        assert!(module.functions[0].return_tensor.is_some());
+        assert!(matches!(
+            &module.functions[0].body[0],
+            IrStmt::Return(Some(IrExpr {
+                kind: IrExprKind::TensorLiteral { .. },
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn lowers_tensor_assignment() {
+        let module = lower(
+            r#"
+            fun main() -> Int32 {
+                a: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+                b: Tensor<Int32, shape=[2, 2]> = tensor(5, 6, 7, 8)
+                b = a
+                print(b)
+                return 0
+            }
+            "#,
+        )
+        .expect("IR lowering should support Tensor assignment");
+
+        assert!(matches!(
+            &module.functions[0].body[2],
+            IrStmt::Assign {
+                ty: IrType::Tensor,
+                tensor: Some(_),
+                value: IrExpr {
+                    kind: IrExprKind::Variable(name),
+                    ..
+                },
+                ..
+            } if name == "a"
+        ));
+    }
+
+    #[test]
     fn lowers_model_and_class_member_functions() {
         let module = lower(
             r#"
@@ -2163,6 +2334,52 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.message.contains("sans initialiseur"))
         );
+    }
+
+    #[test]
+    fn rejects_tensor_declared_inside_if_lifetime_scope() {
+        let diagnostics = lower(
+            r#"
+            fun main() -> Int32 {
+                flag: Bool = true
+                if flag {
+                    tmp: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+                    print(tmp)
+                }
+                return 0
+            }
+            "#,
+        )
+        .expect_err("IR lowering should reject branch-local owned Tensor");
+
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic
+                .message
+                .contains("portee conditionnelle ou iterative")
+        }));
+    }
+
+    #[test]
+    fn rejects_tensor_declared_inside_loop_lifetime_scope() {
+        let diagnostics = lower(
+            r#"
+            fun main() -> Int32 {
+                one: Int32 = 1
+                for (i: Int32 = 0; i < 2; i = i + one) {
+                    tmp: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+                    print(tmp)
+                }
+                return 0
+            }
+            "#,
+        )
+        .expect_err("IR lowering should reject loop-local owned Tensor");
+
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic
+                .message
+                .contains("portee conditionnelle ou iterative")
+        }));
     }
 
     #[test]

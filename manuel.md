@@ -397,14 +397,24 @@ En interne, le compilateur utilise une ABI Tensor:
 
 - parametre Tensor par pointeur vers descripteur ;
 - retour Tensor par pointeur de sortie cache ;
+- les parametres Tensor sont empruntes par la fonction appelee ;
+- les retours Tensor sont possedes par l'appelant ;
 - donnees Tensor allouees par `jkt_tensor_alloc` dans le runtime separe ;
-- liberation par `jkt_tensor_free` avant les retours.
+- chaque allocation Tensor possede un compteur de references runtime cache ;
+- copie par `jkt_tensor_copy`, avec validation runtime de compatibilite ;
+- assignation locale `b = a` par `jkt_tensor_assign`, ce qui partage le buffer de `a` avec compteur de references ;
+- liberation par `jkt_tensor_release` avant les retours, avec decrement du compteur et liberation effective quand il tombe a zero.
+- arena CPU V0: les buffers liberes sont caches et reutilises pour les prochaines allocations Tensor de meme taille.
+- le backend cree une arena par fonction et alloue les buffers Tensor locaux dans cette arena.
 - echec d'allocation Tensor: erreur runtime puis `exit(1)`.
 
 Tu n'as pas besoin d'ecrire `malloc`, `free` ou les appels `jkt_*` dans le code `.jk`: le compilateur les genere.
 
 Les affichages `print(Tensor)` et les kernels `matmul`, `relu`, `softmax` passent aussi par le runtime separe.
 Le runtime expose aussi une petite API de version/diagnostic: `jkt_runtime_version` et `jkt_runtime_diagnostics`.
+Les diagnostics runtime incluent maintenant un resume memoire Tensor avec allocations vivantes, bytes vivants, totaux alloc/free, retains, releases, copies et assignations.
+Ils incluent aussi un resume `tensor_arena` avec blocs caches, bytes caches, allocations systeme et reutilisations.
+Pour ce jalon, declare les Tensor possedes avant les `if`, `while` et `for`. Les declarations Tensor directement dans une branche ou un corps de boucle sont rejetees par l'analyse statique de lifetime V0.
 
 ## 17. SparseTensor
 

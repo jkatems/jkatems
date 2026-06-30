@@ -533,6 +533,148 @@ Limites connues:
 - `print(Tensor)` et les kernels Tensor ont ete deplaces dans `jkatems_runtime` au jalon suivant.
 - Reference counting, arena CPU, shapes dynamiques, sparse reel, instances, optimisations, LSP, GPU et package manager avance restent les prochains chantiers.
 
+## 2026-06-30 22:19:52 WAT - Gestion memoire Tensor V0
+
+Contexte:
+- Demarrage du point 2 de la roadmap: gestion memoire serieuse.
+
+Actions realisees:
+- Ajout de `jkt_tensor_copy` dans `runtime/jkatems_runtime.c`.
+- Ajout de validations runtime pour les copies Tensor: pointeurs non nuls, dtype, storage, rank, shape et nombre d'elements compatibles.
+- Ajout de `jkt_tensor_release`, qui libere le buffer `data` d'un descripteur Tensor puis remet `data` a `null`.
+- Modification du backend LLVM: les copies Tensor utilisent maintenant `jkt_tensor_copy` au lieu de boucles LLVM element par element.
+- Modification du backend LLVM: le nettoyage des tensors possedes utilise maintenant `jkt_tensor_release` au lieu de liberer directement le pointeur `data`.
+- Mise a jour de `implementation_roadmap.md`, `doc.md`, `manuel.md` et de la specification corrigee.
+
+Limites connues:
+- Cette tranche pose un ownership local V0, mais pas encore de reference counting interprocedural.
+- Pas encore d'arena CPU, de reutilisation de buffers, de diagnostic statique de lifetime ou d'elimination de copies.
+
+## 2026-06-30 22:25:39 WAT - Reference counting Tensor runtime
+
+Contexte:
+- Suite du point 2: renforcer la gestion memoire Tensor apres `jkt_tensor_copy` et `jkt_tensor_release`.
+
+Actions realisees:
+- Ajout d'un en-tete runtime cache pour chaque allocation Tensor.
+- `jkt_tensor_alloc` reserve maintenant l'en-tete et initialise `ref_count` a 1.
+- `jkt_tensor_release` decremente le compteur et libere effectivement le buffer uniquement quand le compteur tombe a zero.
+- Ajout de `jkt_tensor_retain` pour incrementer le compteur de references.
+- Ajout de `jkt_tensor_ref_count` pour diagnostics runtime.
+- `jkt_tensor_free` verifie maintenant que le pointeur provient bien d'une allocation Tensor runtime.
+- Le backend LLVM declare `jkt_tensor_retain` et `jkt_tensor_ref_count`.
+- Mise a jour de la roadmap, de la documentation utilisateur, du manuel et de la specification corrigee.
+
+Limites connues:
+- Les tensors generes aujourd'hui restent majoritairement en copie profonde.
+- Le refcount runtime est pret, mais l'ownership interprocedural complet, les alias Tensor et l'analyse de lifetime restent a connecter au niveau IR.
+
+## 2026-06-30 22:33:22 WAT - Alias Tensor locaux et assignation refcountee
+
+Contexte:
+- Suite du point 2: connecter le reference counting runtime au lowering des alias Tensor locaux.
+
+Actions realisees:
+- Autorisation de l'assignation Tensor locale `x = y` dans le lowering IR.
+- Ajout d'une information d'ownership dans le scope IR: Tensor local possede, parametre Tensor emprunte.
+- Rejet explicite de l'assignation sur parametre Tensor emprunte pour eviter de relacher un buffer non possede.
+- Ajout de `jkt_tensor_assign` dans le runtime.
+- `jkt_tensor_assign` valide les descripteurs, retient la source, relache l'ancien buffer destination et partage ensuite le buffer source.
+- Modification du backend LLVM pour emettre `jkt_tensor_assign` sur les assignations Tensor.
+- Ajout de tests IR/LLVM pour `b = a`.
+- Ajout de `examples/llvm_tensor_assignment_v0.jk`.
+
+Limites connues:
+- Les retours Tensor restent en copie profonde.
+- Le reference counting n'est pas encore connecte a un ownership interprocedural complet ni a une analyse statique de lifetime.
+
+## 2026-06-30 22:38:50 WAT - Diagnostics runtime memoire Tensor
+
+Contexte:
+- Suite du point 2: ajouter des diagnostics memoire exploitables pour verifier allocations, releases et preparation de l'arena CPU.
+
+Actions realisees:
+- Ajout de compteurs runtime Tensor: allocations totales, frees totaux, allocations vivantes, bytes vivants, bytes alloues/liberes.
+- Ajout de compteurs d'operations: retains, releases, copies et assignations.
+- Enrichissement de `jkt_runtime_diagnostics` avec une ligne `tensor_memory`.
+- Ajout des fonctions runtime `jkt_tensor_live_allocations`, `jkt_tensor_live_bytes`, `jkt_tensor_total_allocation_count` et `jkt_tensor_total_free_count`.
+- Declaration de ces fonctions dans le backend LLVM.
+- Mise a jour de la roadmap, de la documentation utilisateur, du manuel et de la specification corrigee.
+
+Limites connues:
+- Ces diagnostics sont runtime, pas encore une analyse statique de lifetime.
+- Les compteurs sont globaux au processus et non encore separes par arena, module ou thread.
+
+## 2026-06-30 22:43:02 WAT - Analyse statique de lifetime Tensor V0
+
+Contexte:
+- Demarrage de l'analyse statique de lifetime du point 2.
+
+Actions realisees:
+- Ajout d'un suivi de portee lifetime dans le lowering IR.
+- Rejet statique des Tensor possedes declares dans une branche `if/else`.
+- Rejet statique des Tensor possedes declares dans un corps de boucle `while` ou `for`.
+- Conservation des assignations Tensor dans branches/boucles quand le Tensor destination est declare avant la portee.
+- Ajout de tests IR pour les declarations Tensor dans `if` et `for`.
+- Mise a jour de `implementation_roadmap.md`, `doc.md`, `manuel.md` et de la specification corrigee.
+
+Limites connues:
+- Cette analyse V0 evite les descripteurs Tensor non domines par l'entree de fonction, mais ne prouve pas encore tous les chemins de controle.
+- L'ownership interprocedural, les moves/borrows et les diagnostics par alias restent a faire.
+
+## 2026-06-30 22:49:59 WAT - Ownership interprocedural Tensor V0
+
+Contexte:
+- Suite du point 2 avant arena CPU: finaliser le contrat d'ownership entre fonctions pour l'ABI Tensor V0.
+
+Actions realisees:
+- Definition du contrat V0: parametres Tensor empruntes par l'appelee, retours Tensor possedes par l'appelant.
+- Verification des arguments Tensor contre la signature appelee dans le lowering IR.
+- Verification des expressions `return` Tensor contre le Tensor de retour de la fonction courante.
+- Support de `return tensor(...)` dans les fonctions retournant un Tensor.
+- Conservation de la copie profonde via `jkt_tensor_copy` pour les retours Tensor, afin de ne pas sortir d'alias vers des buffers locaux.
+- Ajout de tests IR/LLVM pour le retour Tensor construit localement.
+- Ajout de `examples/llvm_tensor_return_literal_v0.jk`.
+
+Limites connues:
+- Le contrat interprocedural V0 ne modelise pas encore les moves/borrows avances.
+- Les parametres Tensor restent empruntes et non assignables dans ce jalon.
+
+## 2026-06-30 22:54:11 WAT - Arena CPU Tensor V0
+
+Contexte:
+- Demarrage du point 3: arena CPU et reutilisation de buffers.
+
+Actions realisees:
+- Ajout d'une arena CPU globale V0 dans `jkatems_runtime`.
+- `jkt_tensor_release` met en cache les buffers Tensor dont le compteur tombe a zero.
+- `jkt_tensor_alloc` reutilise un buffer cache de meme taille avant de demander une allocation systeme.
+- Ajout des fonctions runtime `jkt_arena_create`, `jkt_arena_reset` et `jkt_arena_destroy`.
+- Ajout de diagnostics `tensor_arena`: blocs caches, bytes caches, allocations systeme, frees systeme et reutilisations.
+- Declaration de l'API arena dans le LLVM genere.
+- Mise a jour de la roadmap, documentation, manuel et specification corrigee.
+
+Limites connues:
+- L'arena V0 est un cache exact-size global, pas encore une arena par fonction ou contexte d'execution.
+- Il n'y a pas encore de planification avancee des buffers temporaires par analyse IR.
+
+## 2026-06-30 23:00:06 WAT - Arena CPU par fonction dans le backend LLVM
+
+Contexte:
+- Suite du point 3: connecter l'arena CPU au code LLVM genere, pas seulement au runtime.
+
+Actions realisees:
+- Ajout de `jkt_tensor_alloc_in_arena` dans le runtime.
+- Chaque allocation Tensor garde une reference vers son arena proprietaire.
+- Le backend LLVM cree une arena par fonction avec `jkt_arena_create`.
+- Les buffers Tensor locaux sont alloues via `jkt_tensor_alloc_in_arena`.
+- Le cleanup de fonction relache les Tensor puis detruit l'arena avec `jkt_arena_destroy`.
+- Les retours Tensor continuent d'utiliser le pointeur de sortie cache fourni par l'appelant.
+
+Limites connues:
+- La reutilisation reste exact-size et depend des releases avant de nouvelles allocations dans la meme fonction.
+- Il n'y a pas encore de planification globale des buffers temporaires par analyse IR.
+
 ## 2026-06-29 15:18:38 WAT - Finalisation du point 1 runtime IA separe
 
 Contexte:

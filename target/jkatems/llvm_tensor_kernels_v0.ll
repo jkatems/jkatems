@@ -5,13 +5,26 @@ source_filename = "jkatems"
 
 declare ptr @jkt_runtime_version()
 declare void @jkt_runtime_diagnostics()
+declare ptr @jkt_arena_create()
+declare void @jkt_arena_reset(ptr)
+declare void @jkt_arena_destroy(ptr)
 declare void @jkt_print_bool(i8)
 declare void @jkt_print_i64(i64)
 declare void @jkt_print_u64(i64)
 declare void @jkt_print_f64(double)
 declare void @jkt_print_string(ptr)
 declare ptr @jkt_tensor_alloc(i64)
+declare ptr @jkt_tensor_alloc_in_arena(ptr, i64)
 declare void @jkt_tensor_free(ptr)
+declare void @jkt_tensor_retain(ptr)
+declare void @jkt_tensor_release(ptr)
+declare i64 @jkt_tensor_ref_count(ptr)
+declare i64 @jkt_tensor_live_allocations()
+declare i64 @jkt_tensor_live_bytes()
+declare i64 @jkt_tensor_total_allocation_count()
+declare i64 @jkt_tensor_total_free_count()
+declare void @jkt_tensor_copy(ptr, ptr)
+declare void @jkt_tensor_assign(ptr, ptr)
 declare void @jkt_tensor_print(ptr)
 declare void @jkt_tensor_matmul(ptr, ptr, ptr)
 declare void @jkt_tensor_relu(ptr, ptr)
@@ -45,7 +58,8 @@ declare ptr @jkt_read_string(ptr)
 @.jkatems.main.tensor.strides.13 = private unnamed_addr constant [2 x i64] [i64 2, i64 1]
 define i32 @main() {
 entry:
-  %a.tensor.data.0 = call ptr @jkt_tensor_alloc(i64 16)
+  %__jkatems.arena = call ptr @jkt_arena_create()
+  %a.tensor.data.0 = call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)
   %a.tensor.desc.0 = alloca %jkatems.tensor.desc
   %t0 = getelementptr inbounds %jkatems.tensor.desc, ptr %a.tensor.desc.0, i64 0, i32 0
   store ptr %a.tensor.data.0, ptr %t0
@@ -79,7 +93,7 @@ entry:
   %t18 = load ptr, ptr %t17
   %t19 = getelementptr inbounds [4 x i32], ptr %t18, i64 0, i64 3
   store i32 4, ptr %t19
-  %b.tensor.data.1 = call ptr @jkt_tensor_alloc(i64 16)
+  %b.tensor.data.1 = call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)
   %b.tensor.desc.1 = alloca %jkatems.tensor.desc
   %t20 = getelementptr inbounds %jkatems.tensor.desc, ptr %b.tensor.desc.1, i64 0, i32 0
   store ptr %b.tensor.data.1, ptr %t20
@@ -113,7 +127,7 @@ entry:
   %t38 = load ptr, ptr %t37
   %t39 = getelementptr inbounds [4 x i32], ptr %t38, i64 0, i64 3
   store i32 8, ptr %t39
-  %product.tensor.data.2 = call ptr @jkt_tensor_alloc(i64 16)
+  %product.tensor.data.2 = call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)
   %product.tensor.desc.2 = alloca %jkatems.tensor.desc
   %t40 = getelementptr inbounds %jkatems.tensor.desc, ptr %product.tensor.desc.2, i64 0, i32 0
   store ptr %product.tensor.data.2, ptr %t40
@@ -132,7 +146,7 @@ entry:
   %t47 = getelementptr inbounds %jkatems.tensor.desc, ptr %product.tensor.desc.2, i64 0, i32 7
   store i32 0, ptr %t47
   call void @jkt_tensor_matmul(ptr %product.tensor.desc.2, ptr %a.tensor.desc.0, ptr %b.tensor.desc.1)
-  %signed_values.tensor.data.3 = call ptr @jkt_tensor_alloc(i64 16)
+  %signed_values.tensor.data.3 = call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)
   %signed_values.tensor.desc.3 = alloca %jkatems.tensor.desc
   %t48 = getelementptr inbounds %jkatems.tensor.desc, ptr %signed_values.tensor.desc.3, i64 0, i32 0
   store ptr %signed_values.tensor.data.3, ptr %t48
@@ -168,7 +182,7 @@ entry:
   %t68 = load ptr, ptr %t67
   %t69 = getelementptr inbounds [4 x i32], ptr %t68, i64 0, i64 3
   store i32 4, ptr %t69
-  %activated.tensor.data.4 = call ptr @jkt_tensor_alloc(i64 16)
+  %activated.tensor.data.4 = call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)
   %activated.tensor.desc.4 = alloca %jkatems.tensor.desc
   %t70 = getelementptr inbounds %jkatems.tensor.desc, ptr %activated.tensor.desc.4, i64 0, i32 0
   store ptr %activated.tensor.data.4, ptr %t70
@@ -187,7 +201,7 @@ entry:
   %t77 = getelementptr inbounds %jkatems.tensor.desc, ptr %activated.tensor.desc.4, i64 0, i32 7
   store i32 0, ptr %t77
   call void @jkt_tensor_relu(ptr %activated.tensor.desc.4, ptr %signed_values.tensor.desc.3)
-  %logits.tensor.data.5 = call ptr @jkt_tensor_alloc(i64 16)
+  %logits.tensor.data.5 = call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)
   %logits.tensor.desc.5 = alloca %jkatems.tensor.desc
   %t78 = getelementptr inbounds %jkatems.tensor.desc, ptr %logits.tensor.desc.5, i64 0, i32 0
   store ptr %logits.tensor.data.5, ptr %t78
@@ -213,7 +227,7 @@ entry:
   %t90 = load ptr, ptr %t89
   %t91 = getelementptr inbounds [2 x double], ptr %t90, i64 0, i64 1
   store double 1.0, ptr %t91
-  %probabilities.tensor.data.6 = call ptr @jkt_tensor_alloc(i64 16)
+  %probabilities.tensor.data.6 = call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)
   %probabilities.tensor.desc.6 = alloca %jkatems.tensor.desc
   %t92 = getelementptr inbounds %jkatems.tensor.desc, ptr %probabilities.tensor.desc.6, i64 0, i32 0
   store ptr %probabilities.tensor.data.6, ptr %t92
@@ -235,27 +249,14 @@ entry:
   call void @jkt_tensor_print(ptr %product.tensor.desc.2)
   call void @jkt_tensor_print(ptr %activated.tensor.desc.4)
   call void @jkt_tensor_print(ptr %probabilities.tensor.desc.6)
-  %t100 = getelementptr inbounds %jkatems.tensor.desc, ptr %probabilities.tensor.desc.6, i64 0, i32 0
-  %t101 = load ptr, ptr %t100
-  call void @jkt_tensor_free(ptr %t101)
-  %t102 = getelementptr inbounds %jkatems.tensor.desc, ptr %logits.tensor.desc.5, i64 0, i32 0
-  %t103 = load ptr, ptr %t102
-  call void @jkt_tensor_free(ptr %t103)
-  %t104 = getelementptr inbounds %jkatems.tensor.desc, ptr %activated.tensor.desc.4, i64 0, i32 0
-  %t105 = load ptr, ptr %t104
-  call void @jkt_tensor_free(ptr %t105)
-  %t106 = getelementptr inbounds %jkatems.tensor.desc, ptr %signed_values.tensor.desc.3, i64 0, i32 0
-  %t107 = load ptr, ptr %t106
-  call void @jkt_tensor_free(ptr %t107)
-  %t108 = getelementptr inbounds %jkatems.tensor.desc, ptr %product.tensor.desc.2, i64 0, i32 0
-  %t109 = load ptr, ptr %t108
-  call void @jkt_tensor_free(ptr %t109)
-  %t110 = getelementptr inbounds %jkatems.tensor.desc, ptr %b.tensor.desc.1, i64 0, i32 0
-  %t111 = load ptr, ptr %t110
-  call void @jkt_tensor_free(ptr %t111)
-  %t112 = getelementptr inbounds %jkatems.tensor.desc, ptr %a.tensor.desc.0, i64 0, i32 0
-  %t113 = load ptr, ptr %t112
-  call void @jkt_tensor_free(ptr %t113)
+  call void @jkt_tensor_release(ptr %probabilities.tensor.desc.6)
+  call void @jkt_tensor_release(ptr %logits.tensor.desc.5)
+  call void @jkt_tensor_release(ptr %activated.tensor.desc.4)
+  call void @jkt_tensor_release(ptr %signed_values.tensor.desc.3)
+  call void @jkt_tensor_release(ptr %product.tensor.desc.2)
+  call void @jkt_tensor_release(ptr %b.tensor.desc.1)
+  call void @jkt_tensor_release(ptr %a.tensor.desc.0)
+  call void @jkt_arena_destroy(ptr %__jkatems.arena)
   ret i32 0
 }
 

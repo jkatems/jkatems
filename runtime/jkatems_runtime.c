@@ -2,6 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     void *data;
@@ -13,6 +14,25 @@ typedef struct {
     int32_t dtype;
     int32_t storage;
 } jkt_tensor_desc;
+
+typedef struct jkt_arena jkt_arena;
+
+typedef struct jkt_tensor_allocation_header {
+    uint64_t magic;
+    uint64_t ref_count;
+    uint64_t byte_size;
+    struct jkt_tensor_allocation_header *next;
+    jkt_arena *arena;
+} jkt_tensor_allocation_header;
+
+struct jkt_arena {
+    jkt_tensor_allocation_header *free_list;
+    uint64_t cached_blocks;
+    uint64_t cached_bytes;
+    uint64_t system_allocations;
+    uint64_t system_frees;
+    uint64_t reuse_count;
+};
 
 enum {
     JKT_DTYPE_I8 = 1,
@@ -31,6 +51,20 @@ enum {
     JKT_STORAGE_DENSE = 0,
     JKT_STORAGE_SPARSE = 1,
 };
+
+#define JKT_TENSOR_ALLOCATION_MAGIC 0x4a4b54454d535431ULL
+
+static uint64_t jkt_tensor_total_allocations = 0;
+static uint64_t jkt_tensor_total_frees = 0;
+static uint64_t jkt_tensor_live_allocation_count = 0;
+static uint64_t jkt_tensor_total_allocated_bytes = 0;
+static uint64_t jkt_tensor_total_freed_bytes = 0;
+static uint64_t jkt_tensor_current_live_bytes = 0;
+static uint64_t jkt_tensor_retain_calls = 0;
+static uint64_t jkt_tensor_release_calls = 0;
+static uint64_t jkt_tensor_copy_calls = 0;
+static uint64_t jkt_tensor_assign_calls = 0;
+static jkt_arena jkt_default_arena = {0};
 
 void jkt_print_i64(int64_t value);
 void jkt_print_u64(uint64_t value);
@@ -51,19 +85,233 @@ const char *jkt_runtime_version(void) {
 
 void jkt_runtime_diagnostics(void) {
     puts("jkatems_runtime/0.1.0");
-    puts("features: tensor_alloc tensor_print matmul relu softmax read print");
+    puts("features: tensor_alloc tensor_refcount tensor_assign tensor_arena tensor_print matmul relu softmax read print");
+    printf("tensor_memory: live_allocations=%llu live_bytes=%llu total_allocations=%llu total_frees=%llu total_allocated_bytes=%llu total_freed_bytes=%llu retains=%llu releases=%llu copies=%llu assigns=%llu\n",
+           (unsigned long long)jkt_tensor_live_allocation_count,
+           (unsigned long long)jkt_tensor_current_live_bytes,
+           (unsigned long long)jkt_tensor_total_allocations,
+           (unsigned long long)jkt_tensor_total_frees,
+           (unsigned long long)jkt_tensor_total_allocated_bytes,
+           (unsigned long long)jkt_tensor_total_freed_bytes,
+           (unsigned long long)jkt_tensor_retain_calls,
+           (unsigned long long)jkt_tensor_release_calls,
+           (unsigned long long)jkt_tensor_copy_calls,
+           (unsigned long long)jkt_tensor_assign_calls);
+    printf("tensor_arena: cached_blocks=%llu cached_bytes=%llu system_allocations=%llu system_frees=%llu reuses=%llu\n",
+           (unsigned long long)jkt_default_arena.cached_blocks,
+           (unsigned long long)jkt_default_arena.cached_bytes,
+           (unsigned long long)jkt_default_arena.system_allocations,
+           (unsigned long long)jkt_default_arena.system_frees,
+           (unsigned long long)jkt_default_arena.reuse_count);
+}
+
+static void jkt_tensor_note_alloc(uint64_t byte_size) {
+    jkt_tensor_total_allocations++;
+    jkt_tensor_live_allocation_count++;
+    jkt_tensor_total_allocated_bytes += byte_size;
+    jkt_tensor_current_live_bytes += byte_size;
+}
+
+static void jkt_tensor_note_free(uint64_t byte_size) {
+    jkt_tensor_total_frees++;
+    if (jkt_tensor_live_allocation_count > 0) {
+        jkt_tensor_live_allocation_count--;
+    }
+    jkt_tensor_total_freed_bytes += byte_size;
+    if (jkt_tensor_current_live_bytes >= byte_size) {
+        jkt_tensor_current_live_bytes -= byte_size;
+    } else {
+        jkt_tensor_current_live_bytes = 0;
+    }
+}
+
+void *jkt_arena_create(void) {
+    jkt_arena *arena = (jkt_arena *)calloc(1, sizeof(jkt_arena));
+    if (arena == NULL) {
+        jkt_runtime_error("runtime error: allocation arena CPU impossible");
+    }
+    return arena;
+}
+
+static void jkt_arena_free_cached_blocks(jkt_arena *arena) {
+    jkt_tensor_allocation_header *header = arena->free_list;
+    while (header != NULL) {
+        jkt_tensor_allocation_header *next = header->next;
+        header->magic = 0;
+        free(header);
+        arena->system_frees++;
+        header = next;
+    }
+    arena->free_list = NULL;
+    arena->cached_blocks = 0;
+    arena->cached_bytes = 0;
+}
+
+void jkt_arena_reset(void *arena_ptr) {
+    jkt_arena *arena = arena_ptr == NULL ? &jkt_default_arena : (jkt_arena *)arena_ptr;
+    jkt_arena_free_cached_blocks(arena);
+}
+
+void jkt_arena_destroy(void *arena_ptr) {
+    if (arena_ptr == NULL) {
+        jkt_arena_reset(NULL);
+        return;
+    }
+    jkt_arena *arena = (jkt_arena *)arena_ptr;
+    jkt_arena_free_cached_blocks(arena);
+    free(arena);
+}
+
+static jkt_arena *jkt_arena_or_default(void *arena_ptr) {
+    return arena_ptr == NULL ? &jkt_default_arena : (jkt_arena *)arena_ptr;
+}
+
+static jkt_tensor_allocation_header *jkt_arena_take_block(jkt_arena *arena,
+                                                          uint64_t byte_size) {
+    jkt_tensor_allocation_header **cursor = &arena->free_list;
+    while (*cursor != NULL) {
+        jkt_tensor_allocation_header *header = *cursor;
+        if (header->byte_size == byte_size) {
+            *cursor = header->next;
+            header->next = NULL;
+            arena->cached_blocks--;
+            arena->cached_bytes -= byte_size;
+            arena->reuse_count++;
+            return header;
+        }
+        cursor = &header->next;
+    }
+    return NULL;
+}
+
+static void jkt_arena_cache_block(jkt_tensor_allocation_header *header) {
+    jkt_arena *arena = header->arena == NULL ? &jkt_default_arena : header->arena;
+    header->ref_count = 0;
+    header->next = arena->free_list;
+    arena->free_list = header;
+    arena->cached_blocks++;
+    arena->cached_bytes += header->byte_size;
+}
+
+void *jkt_tensor_alloc_in_arena(void *arena_ptr, uint64_t byte_size) {
+    jkt_arena *arena = jkt_arena_or_default(arena_ptr);
+    jkt_tensor_allocation_header *reused = jkt_arena_take_block(arena, byte_size);
+    if (reused != NULL) {
+        reused->magic = JKT_TENSOR_ALLOCATION_MAGIC;
+        reused->ref_count = 1;
+        reused->arena = arena;
+        jkt_tensor_note_alloc(byte_size);
+        return (void *)(reused + 1);
+    }
+
+    uint64_t total_size = byte_size + sizeof(jkt_tensor_allocation_header);
+    if (total_size < byte_size) {
+        jkt_runtime_error("runtime error: taille allocation Tensor invalide");
+    }
+
+    jkt_tensor_allocation_header *header =
+        (jkt_tensor_allocation_header *)malloc((size_t)total_size);
+    if (header == NULL) {
+        jkt_runtime_error("runtime error: allocation Tensor impossible");
+    }
+    header->magic = JKT_TENSOR_ALLOCATION_MAGIC;
+    header->ref_count = 1;
+    header->byte_size = byte_size;
+    header->next = NULL;
+    header->arena = arena;
+    arena->system_allocations++;
+    jkt_tensor_note_alloc(byte_size);
+
+    return (void *)(header + 1);
 }
 
 void *jkt_tensor_alloc(uint64_t byte_size) {
-    void *ptr = malloc((size_t)byte_size);
+    return jkt_tensor_alloc_in_arena(NULL, byte_size);
+}
+
+static jkt_tensor_allocation_header *jkt_tensor_allocation_header_from_data(void *ptr) {
     if (ptr == NULL) {
-        jkt_runtime_error("runtime error: allocation Tensor impossible");
+        return NULL;
     }
-    return ptr;
+
+    jkt_tensor_allocation_header *header = ((jkt_tensor_allocation_header *)ptr) - 1;
+    if (header->magic != JKT_TENSOR_ALLOCATION_MAGIC) {
+        jkt_runtime_error("runtime error: pointeur Tensor invalide");
+    }
+    return header;
 }
 
 void jkt_tensor_free(void *ptr) {
-    free(ptr);
+    jkt_tensor_allocation_header *header = jkt_tensor_allocation_header_from_data(ptr);
+    if (header == NULL) {
+        return;
+    }
+    uint64_t byte_size = header->byte_size;
+    jkt_arena *arena = header->arena == NULL ? &jkt_default_arena : header->arena;
+    header->magic = 0;
+    jkt_tensor_note_free(byte_size);
+    arena->system_frees++;
+    free(header);
+}
+
+void jkt_tensor_retain(jkt_tensor_desc *tensor) {
+    if (tensor == NULL || tensor->data == NULL) {
+        jkt_runtime_error("runtime error: retain Tensor null");
+    }
+
+    jkt_tensor_allocation_header *header =
+        jkt_tensor_allocation_header_from_data(tensor->data);
+    if (header->ref_count == UINT64_MAX) {
+        jkt_runtime_error("runtime error: compteur de references Tensor sature");
+    }
+    header->ref_count++;
+    jkt_tensor_retain_calls++;
+}
+
+void jkt_tensor_release(jkt_tensor_desc *tensor) {
+    if (tensor == NULL || tensor->data == NULL) {
+        return;
+    }
+
+    jkt_tensor_allocation_header *header =
+        jkt_tensor_allocation_header_from_data(tensor->data);
+    if (header->ref_count == 0) {
+        jkt_runtime_error("runtime error: double liberation Tensor");
+    }
+    header->ref_count--;
+    jkt_tensor_release_calls++;
+    if (header->ref_count == 0) {
+        uint64_t byte_size = header->byte_size;
+        jkt_tensor_note_free(byte_size);
+        jkt_arena_cache_block(header);
+    }
+    tensor->data = NULL;
+}
+
+uint64_t jkt_tensor_ref_count(const jkt_tensor_desc *tensor) {
+    if (tensor == NULL || tensor->data == NULL) {
+        return 0;
+    }
+
+    jkt_tensor_allocation_header *header =
+        jkt_tensor_allocation_header_from_data(tensor->data);
+    return header->ref_count;
+}
+
+uint64_t jkt_tensor_live_allocations(void) {
+    return jkt_tensor_live_allocation_count;
+}
+
+uint64_t jkt_tensor_live_bytes(void) {
+    return jkt_tensor_current_live_bytes;
+}
+
+uint64_t jkt_tensor_total_allocation_count(void) {
+    return jkt_tensor_total_allocations;
+}
+
+uint64_t jkt_tensor_total_free_count(void) {
+    return jkt_tensor_total_frees;
 }
 
 static const char *jkt_dtype_name(int32_t dtype) {
@@ -91,6 +339,82 @@ static const char *jkt_dtype_name(int32_t dtype) {
     default:
         return "Unknown";
     }
+}
+
+static uint64_t jkt_dtype_size(int32_t dtype) {
+    switch (dtype) {
+    case JKT_DTYPE_I8:
+    case JKT_DTYPE_U8:
+        return 1;
+    case JKT_DTYPE_I16:
+    case JKT_DTYPE_U16:
+        return 2;
+    case JKT_DTYPE_I32:
+    case JKT_DTYPE_U32:
+    case JKT_DTYPE_F32:
+        return 4;
+    case JKT_DTYPE_I64:
+    case JKT_DTYPE_U64:
+    case JKT_DTYPE_F64:
+        return 8;
+    default:
+        jkt_runtime_error("runtime error: dtype Tensor inconnu");
+    }
+    return 0;
+}
+
+static void jkt_tensor_require_compatible(const jkt_tensor_desc *dest,
+                                          const jkt_tensor_desc *source) {
+    if (dest->dtype != source->dtype) {
+        jkt_runtime_error("runtime error: copie Tensor dtype incompatible");
+    }
+    if (dest->storage != source->storage) {
+        jkt_runtime_error("runtime error: copie Tensor storage incompatible");
+    }
+    if (dest->rank != source->rank) {
+        jkt_runtime_error("runtime error: copie Tensor rank incompatible");
+    }
+    if (dest->element_count != source->element_count) {
+        jkt_runtime_error("runtime error: copie Tensor taille incompatible");
+    }
+    for (int64_t i = 0; i < dest->rank; i++) {
+        if (dest->shape[i] != source->shape[i]) {
+            jkt_runtime_error("runtime error: copie Tensor shape incompatible");
+        }
+    }
+}
+
+void jkt_tensor_copy(jkt_tensor_desc *dest, const jkt_tensor_desc *source) {
+    if (dest == NULL || source == NULL) {
+        jkt_runtime_error("runtime error: copie Tensor null");
+    }
+    if (dest->data == NULL || source->data == NULL) {
+        jkt_runtime_error("runtime error: copie Tensor data null");
+    }
+
+    jkt_tensor_require_compatible(dest, source);
+
+    uint64_t byte_size = (uint64_t)source->element_count * jkt_dtype_size(source->dtype);
+    memcpy(dest->data, source->data, (size_t)byte_size);
+    jkt_tensor_copy_calls++;
+}
+
+void jkt_tensor_assign(jkt_tensor_desc *dest, const jkt_tensor_desc *source) {
+    if (dest == NULL || source == NULL) {
+        jkt_runtime_error("runtime error: assignation Tensor null");
+    }
+    if (source->data == NULL) {
+        jkt_runtime_error("runtime error: assignation Tensor source null");
+    }
+    if (dest == source || dest->data == source->data) {
+        return;
+    }
+
+    jkt_tensor_require_compatible(dest, source);
+    jkt_tensor_retain((jkt_tensor_desc *)source);
+    jkt_tensor_release(dest);
+    *dest = *source;
+    jkt_tensor_assign_calls++;
 }
 
 static void jkt_tensor_print_value(const jkt_tensor_desc *tensor, int64_t index) {

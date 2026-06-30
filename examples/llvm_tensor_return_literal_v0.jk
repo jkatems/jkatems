@@ -1,0 +1,9 @@
+fun make_values() -> Tensor<Int32, shape=[2, 2]> {
+    return tensor(1, 2, 3, 4)
+}
+
+fun main() -> Int32 {
+    values: Tensor<Int32, shape=[2, 2]> = make_values()
+    print(values)
+    return 0
+}

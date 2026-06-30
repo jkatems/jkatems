@@ -149,3 +149,207 @@ Positions du conseil:
 Decision validee:
 - Le point 1, runtime IA separe V0, est termine.
 - Le prochain point est la gestion memoire serieuse.
+
+## 2026-06-30 22:19:52 WAT - Validation tranche gestion memoire Tensor V0
+
+Objectif:
+- Poser la premiere base concrete du point 2: ownership local Tensor, copie runtime et liberation runtime sur descripteur.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide le passage des copies Tensor vers `jkt_tensor_copy`.
+  - Valide que le backend LLVM ne duplique plus la logique de copie element par element.
+
+- QA:
+  - Demande de conserver des tests sur retours Tensor, print Tensor et lowering model/class pour verifier les appels `jkt_tensor_copy` et `jkt_tensor_release`.
+
+- Expert cybersecurite:
+  - Valide la verification runtime des pointeurs et de la compatibilite des descripteurs avant copie.
+  - Demande que les prochains ajouts gardent des erreurs runtime explicites pour allocation, shape et ownership.
+
+- Expert IA:
+  - Valide cette tranche comme prerequis avant arena CPU, reutilisation de buffers et fusion de kernels.
+  - Rappelle que le reference counting interprocedural reste necessaire avant des instances model/class persistantes.
+
+Decision validee:
+- Le point 2 est amorce avec ownership local V0.
+- Les sous-points restants du chantier memoire sont reference counting/ownership interprocedural, diagnostics de lifetime, arena CPU et reutilisation de buffers.
+
+## 2026-06-30 22:25:39 WAT - Validation reference counting runtime
+
+Objectif:
+- Ajouter un socle de reference counting Tensor sans changer le layout public du descripteur `%jkatems.tensor.desc`.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide l'en-tete runtime cache devant `data`, car le LLVM et les kernels continuent a recevoir un pointeur brut vers les elements.
+  - Valide `jkt_tensor_retain`, `jkt_tensor_release` et `jkt_tensor_ref_count` comme primitives suffisantes pour brancher plus tard les alias Tensor.
+
+- QA:
+  - Demande de verifier les exemples ABI Tensor et kernels Tensor, car ils exercent allocation, copie, release et linkage C.
+
+- Expert cybersecurite:
+  - Valide la verification du pointeur Tensor par magic runtime avant liberation.
+  - Demande de garder des messages d'erreur runtime explicites pour pointeur invalide, double liberation et saturation du compteur.
+
+- Expert IA:
+  - Valide le refcount runtime comme prerequis pour modeles persistants, poids partages et futures optimisations d'elimination de copies.
+
+Decision validee:
+- Le refcount runtime Tensor est ajoute.
+- L'ownership interprocedural complet reste a implementer dans l'IR et le lowering.
+
+## 2026-06-30 22:33:22 WAT - Validation alias Tensor locaux
+
+Objectif:
+- Brancher le reference counting runtime sur les assignations Tensor locales.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide `jkt_tensor_assign` comme primitive d'alias local refcompte.
+  - Valide le choix de garder les retours Tensor en copie profonde tant que l'ownership interprocedural n'est pas termine.
+
+- QA:
+  - Valide l'ajout de tests IR/LLVM pour `b = a`.
+  - Demande un exemple executable dedie pour verifier le linkage runtime.
+
+- Expert cybersecurite:
+  - Valide le rejet des assignations sur parametres Tensor empruntes pour eviter une liberation non possedee.
+  - Demande de conserver les validations runtime de compatibilite avant chaque partage de buffer.
+
+- Expert IA:
+  - Valide les alias locaux comme base pour poids partages, modeles persistants et elimination future de copies.
+
+Decision validee:
+- Les assignations Tensor locales compatibles utilisent maintenant le reference counting.
+- Les parametres Tensor restent empruntes et non assignables dans ce jalon.
+
+## 2026-06-30 22:38:50 WAT - Validation diagnostics memoire runtime
+
+Objectif:
+- Ajouter une visibilite runtime sur les allocations Tensor pour detecter fuites et preparer arena/reutilisation de buffers.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide les compteurs globaux comme premier niveau de diagnostics memoire.
+  - Demande de ne pas les confondre avec une analyse statique de lifetime.
+
+- QA:
+  - Valide l'exposition de `live_allocations`, `live_bytes`, `total_allocations` et `total_frees` pour futurs tests d'integration.
+
+- Expert cybersecurite:
+  - Valide que les diagnostics n'exposent pas de pointeurs memoire bruts.
+  - Demande que les erreurs d'allocation et de pointeur invalide restent centralisees dans `jkt_runtime_error`.
+
+- Expert IA:
+  - Valide ces compteurs comme prerequis pour mesurer l'impact de l'arena CPU et de l'elimination de copies.
+
+Decision validee:
+- Les diagnostics runtime memoire Tensor sont ajoutes.
+- L'analyse statique de lifetime et les diagnostics par portee restent a faire.
+
+## 2026-06-30 22:43:02 WAT - Validation analyse statique de lifetime V0
+
+Objectif:
+- Ajouter un premier garde-fou statique pour empecher les Tensor possedes dont le descripteur ne domine pas le cleanup LLVM.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide le rejet des declarations Tensor dans branches et corps de boucle pour la V0.
+  - Valide la strategie alternative: declarer le Tensor avant la portee puis utiliser une assignation Tensor refcomptee dans la portee.
+
+- QA:
+  - Valide les tests dedies pour `if` et `for`.
+  - Demande de garder les exemples Tensor existants executables.
+
+- Expert cybersecurite:
+  - Valide l'erreur statique avant generation LLVM plutot qu'un comportement runtime indefini.
+
+- Expert IA:
+  - Valide cette restriction temporaire comme acceptable avant l'arena CPU et les optimisations de copies.
+
+Decision validee:
+- L'analyse statique de lifetime Tensor V0 est ajoutee.
+- Les moves/borrows, l'analyse interprocedurale et les chemins de controle complets restent a concevoir.
+
+## 2026-06-30 22:49:59 WAT - Validation ownership interprocedural V0
+
+Objectif:
+- Definir et verifier le contrat d'ownership Tensor entre fonctions avant de passer a l'arena CPU.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide le contrat V0: parametres Tensor empruntes, retours Tensor possedes par l'appelant.
+  - Valide la copie profonde des retours Tensor comme choix conservateur tant que les moves ne sont pas modelises.
+
+- QA:
+  - Valide les tests pour `return tensor(...)` et la verification LLVM du pointeur de sortie cache.
+  - Demande de garder un exemple executable dedie.
+
+- Expert cybersecurite:
+  - Valide la verification statique des arguments Tensor contre les signatures appelees.
+  - Valide l'absence d'alias sortant vers un buffer local relache.
+
+- Expert IA:
+  - Valide ce contrat comme base suffisante pour demarrer arena CPU et reutilisation de buffers.
+
+Decision validee:
+- L'ownership interprocedural Tensor V0 est ajoute.
+- Les moves/borrows avances restent hors perimetre de ce jalon.
+
+## 2026-06-30 22:54:11 WAT - Validation arena CPU Tensor V0
+
+Objectif:
+- Ajouter une premiere reutilisation de buffers Tensor avant les optimisations IR avancees.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide le cache exact-size global comme arena CPU V0 pragmatique.
+  - Demande de separer cette base runtime d'une future planification de buffers par fonction.
+
+- QA:
+  - Valide les diagnostics `tensor_arena` pour mesurer les reutilisations.
+  - Demande de reexecuter les exemples Tensor ABI, assignation, retour Tensor et kernels.
+
+- Expert cybersecurite:
+  - Valide que l'arena ne change pas l'ABI publique du descripteur Tensor.
+  - Demande de conserver la validation des pointeurs par magic runtime.
+
+- Expert IA:
+  - Valide cette arena V0 comme base pour fusion de kernels et elimination future de copies.
+
+Decision validee:
+- L'arena CPU Tensor V0 est ajoutee.
+- Les prochaines etapes sont arena par contexte, planification de buffers temporaires et optimisations IR.
+
+## 2026-06-30 23:00:06 WAT - Validation arena CPU par fonction
+
+Objectif:
+- Connecter l'arena CPU au backend LLVM genere.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide l'arena par fonction comme prochaine couche apres le cache global exact-size.
+  - Valide la destruction apres cleanup local des Tensor.
+
+- QA:
+  - Valide les tests LLVM qui verifient les declarations arena et `jkt_tensor_alloc_in_arena`.
+  - Demande de revalider les exemples Tensor ABI, assignation, retour Tensor et kernels.
+
+- Expert cybersecurite:
+  - Valide que les buffers savent quelle arena les possede, ce qui evite de les remettre dans un mauvais cache.
+
+- Expert IA:
+  - Valide ce branchement comme base avant la planification de buffers et la fusion de kernels.
+
+Decision validee:
+- Les Tensor locaux sont maintenant alloues dans une arena de fonction.
+- La planification avancee de reutilisation de buffers reste a faire.

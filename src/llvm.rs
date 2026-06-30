@@ -22,6 +22,10 @@ impl ModuleEmitter {
         self.output.push_str("declare ptr @jkt_runtime_version()\n");
         self.output
             .push_str("declare void @jkt_runtime_diagnostics()\n");
+        self.output.push_str("declare ptr @jkt_arena_create()\n");
+        self.output.push_str("declare void @jkt_arena_reset(ptr)\n");
+        self.output
+            .push_str("declare void @jkt_arena_destroy(ptr)\n");
         self.output.push_str("declare void @jkt_print_bool(i8)\n");
         self.output.push_str("declare void @jkt_print_i64(i64)\n");
         self.output.push_str("declare void @jkt_print_u64(i64)\n");
@@ -30,7 +34,27 @@ impl ModuleEmitter {
         self.output
             .push_str("declare void @jkt_print_string(ptr)\n");
         self.output.push_str("declare ptr @jkt_tensor_alloc(i64)\n");
+        self.output
+            .push_str("declare ptr @jkt_tensor_alloc_in_arena(ptr, i64)\n");
         self.output.push_str("declare void @jkt_tensor_free(ptr)\n");
+        self.output
+            .push_str("declare void @jkt_tensor_retain(ptr)\n");
+        self.output
+            .push_str("declare void @jkt_tensor_release(ptr)\n");
+        self.output
+            .push_str("declare i64 @jkt_tensor_ref_count(ptr)\n");
+        self.output
+            .push_str("declare i64 @jkt_tensor_live_allocations()\n");
+        self.output
+            .push_str("declare i64 @jkt_tensor_live_bytes()\n");
+        self.output
+            .push_str("declare i64 @jkt_tensor_total_allocation_count()\n");
+        self.output
+            .push_str("declare i64 @jkt_tensor_total_free_count()\n");
+        self.output
+            .push_str("declare void @jkt_tensor_copy(ptr, ptr)\n");
+        self.output
+            .push_str("declare void @jkt_tensor_assign(ptr, ptr)\n");
         self.output
             .push_str("declare void @jkt_tensor_print(ptr)\n");
         self.output
@@ -80,6 +104,7 @@ struct FunctionEmitter {
     function_return_type: IrType,
     function_return_tensor: Option<TensorInfo>,
     tensor_return_dest: Option<String>,
+    function_arena: Option<String>,
 }
 
 impl FunctionEmitter {
@@ -98,6 +123,7 @@ impl FunctionEmitter {
             function_return_type: IrType::Void,
             function_return_tensor: None,
             tensor_return_dest: None,
+            function_arena: None,
         }
     }
 
@@ -109,6 +135,7 @@ impl FunctionEmitter {
             .return_tensor
             .as_ref()
             .map(|_| "%__jkatems.ret".to_string());
+        self.function_arena = Some("%__jkatems.arena".to_string());
 
         let mut rendered_params = Vec::new();
         if function.return_tensor.is_some() {
@@ -134,6 +161,7 @@ impl FunctionEmitter {
             params
         ));
         self.line("entry:");
+        self.line("  %__jkatems.arena = call ptr @jkt_arena_create()");
 
         for param in &function.params {
             if param.ty == IrType::Tensor {
@@ -165,7 +193,7 @@ impl FunctionEmitter {
         }
 
         if !terminated {
-            self.emit_tensor_cleanup();
+            self.emit_function_cleanup();
             if function.return_tensor.is_some() || function.return_type == IrType::Void {
                 self.line("  ret void");
             } else {
@@ -199,10 +227,20 @@ impl FunctionEmitter {
                 self.locals.insert(name.clone(), slot);
                 false
             }
-            IrStmt::Assign { name, value } => {
+            IrStmt::Assign {
+                name, ty, value, ..
+            } => {
                 let Some(slot) = self.locals.get(name).cloned() else {
                     return false;
                 };
+                if *ty == IrType::Tensor {
+                    let source = self.emit_expr(value);
+                    self.line(format!(
+                        "  call void @jkt_tensor_assign(ptr {}, ptr {source})",
+                        slot.ptr
+                    ));
+                    return false;
+                }
                 let value = self.emit_expr(value);
                 if !value.is_empty() {
                     self.line(format!(
@@ -242,7 +280,7 @@ impl FunctionEmitter {
                 body,
             } => self.emit_for(initializer, condition, update, body),
             IrStmt::Return(None) => {
-                self.emit_tensor_cleanup();
+                self.emit_function_cleanup();
                 self.line("  ret void");
                 true
             }
@@ -252,12 +290,12 @@ impl FunctionEmitter {
                         let source = self.emit_expr(expr);
                         self.copy_tensor(&dest, &source, &info);
                     }
-                    self.emit_tensor_cleanup();
+                    self.emit_function_cleanup();
                     self.line("  ret void");
                     return true;
                 }
                 let value = self.emit_expr(expr);
-                self.emit_tensor_cleanup();
+                self.emit_function_cleanup();
                 self.line(format!("  ret {} {value}", llvm_type(expr.ty)));
                 true
             }
@@ -616,8 +654,12 @@ impl FunctionEmitter {
             self.local_counter
         );
         self.local_counter += 1;
+        let arena = self
+            .function_arena
+            .clone()
+            .unwrap_or_else(|| "null".to_string());
         self.line(format!(
-            "  {data_ptr} = call ptr @jkt_tensor_alloc(i64 {})",
+            "  {data_ptr} = call ptr @jkt_tensor_alloc_in_arena(ptr {arena}, i64 {})",
             tensor_byte_size(info)
         ));
         self.line(format!("  {desc_ptr} = alloca %jkatems.tensor.desc"));
@@ -675,12 +717,10 @@ impl FunctionEmitter {
             .join(", ")
     }
 
-    fn copy_tensor(&mut self, dest: &str, source: &str, info: &TensorInfo) {
-        let element_ty = info.element.ir_type();
-        for index in 0..info.element_count() {
-            let value = self.load_tensor_element(source, info, index);
-            self.store_tensor_element(dest, info, index, &value, element_ty);
-        }
+    fn copy_tensor(&mut self, dest: &str, source: &str, _info: &TensorInfo) {
+        self.line(format!(
+            "  call void @jkt_tensor_copy(ptr {dest}, ptr {source})"
+        ));
     }
 
     fn emit_tensor_op(&mut self, dest: &str, _info: &TensorInfo, op: IrTensorOp, args: &[IrExpr]) {
@@ -714,17 +754,6 @@ impl FunctionEmitter {
                 ));
             }
         }
-    }
-
-    fn load_tensor_element(&mut self, ptr: &str, info: &TensorInfo, index: usize) -> String {
-        let data = self.load_tensor_data_ptr(ptr);
-        let element_ptr = self.tensor_element_ptr(&data, &tensor_array_type(info), index);
-        let loaded = self.next_temp();
-        self.line(format!(
-            "  {loaded} = load {}, ptr {element_ptr}",
-            llvm_type(info.element.ir_type())
-        ));
-        loaded
     }
 
     fn store_tensor_element(
@@ -820,8 +849,14 @@ impl FunctionEmitter {
     fn emit_tensor_cleanup(&mut self) {
         let owned_tensors = self.owned_tensors.clone();
         for desc in owned_tensors.iter().rev() {
-            let data = self.load_tensor_data_ptr(desc);
-            self.line(format!("  call void @jkt_tensor_free(ptr {data})"));
+            self.line(format!("  call void @jkt_tensor_release(ptr {desc})"));
+        }
+    }
+
+    fn emit_function_cleanup(&mut self) {
+        self.emit_tensor_cleanup();
+        if let Some(arena) = self.function_arena.clone() {
+            self.line(format!("  call void @jkt_arena_destroy(ptr {arena})"));
         }
     }
 
@@ -1258,15 +1293,76 @@ mod tests {
         assert!(
             output
                 .llvm_ir
+                .contains("declare ptr @jkt_tensor_alloc_in_arena(ptr, i64)")
+        );
+        assert!(
+            output
+                .llvm_ir
                 .contains("declare void @jkt_tensor_free(ptr)")
         );
         assert!(
             output
                 .llvm_ir
-                .contains("call ptr @jkt_tensor_alloc(i64 16)")
+                .contains("declare void @jkt_tensor_release(ptr)")
+        );
+        assert!(output.llvm_ir.contains("declare ptr @jkt_arena_create()"));
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare void @jkt_arena_reset(ptr)")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare void @jkt_arena_destroy(ptr)")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare void @jkt_tensor_retain(ptr)")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare i64 @jkt_tensor_ref_count(ptr)")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare i64 @jkt_tensor_live_allocations()")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare i64 @jkt_tensor_live_bytes()")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare i64 @jkt_tensor_total_allocation_count()")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare i64 @jkt_tensor_total_free_count()")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare void @jkt_tensor_copy(ptr, ptr)")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare void @jkt_tensor_assign(ptr, ptr)")
+        );
+        assert!(
+            output
+                .llvm_ir
+                .contains("call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)")
         );
         assert!(output.llvm_ir.contains("call void @jkt_tensor_print(ptr"));
-        assert!(output.llvm_ir.contains("call void @jkt_tensor_free(ptr"));
+        assert!(output.llvm_ir.contains("call void @jkt_tensor_release(ptr"));
         assert!(output.llvm_ir.contains("getelementptr inbounds [4 x i32]"));
     }
 
@@ -1332,6 +1428,62 @@ mod tests {
         assert!(output.llvm_ir.contains(".tensor.shape."));
         assert!(output.llvm_ir.contains(".tensor.strides."));
         assert!(output.llvm_ir.contains("store i32 3"));
+        assert!(output.llvm_ir.contains("call void @jkt_tensor_copy(ptr"));
+    }
+
+    #[test]
+    fn emits_tensor_return_literal_with_hidden_output() {
+        let output = compile_source_to_llvm_ir(
+            r#"
+            fun make_values() -> Tensor<Int32, shape=[2, 2]> {
+                return tensor(1, 2, 3, 4)
+            }
+
+            fun main() -> Int32 {
+                values: Tensor<Int32, shape=[2, 2]> = make_values()
+                print(values)
+                return 0
+            }
+            "#,
+        )
+        .expect("LLVM IR should compile Tensor return literal");
+
+        assert!(
+            output
+                .llvm_ir
+                .contains("define void @make_values(ptr %__jkatems.ret)")
+        );
+        assert!(output.llvm_ir.contains("call void @make_values(ptr"));
+        assert!(
+            output
+                .llvm_ir
+                .contains("call void @jkt_tensor_copy(ptr %__jkatems.ret")
+        );
+        assert!(output.llvm_ir.contains("call void @jkt_tensor_release(ptr"));
+    }
+
+    #[test]
+    fn emits_tensor_assignment_runtime_call() {
+        let output = compile_source_to_llvm_ir(
+            r#"
+            fun main() -> Int32 {
+                a: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+                b: Tensor<Int32, shape=[2, 2]> = tensor(5, 6, 7, 8)
+                b = a
+                print(b)
+                return 0
+            }
+            "#,
+        )
+        .expect("LLVM IR should compile Tensor assignment");
+
+        assert!(
+            output
+                .llvm_ir
+                .contains("declare void @jkt_tensor_assign(ptr, ptr)")
+        );
+        assert!(output.llvm_ir.contains("call void @jkt_tensor_assign(ptr"));
+        assert!(output.llvm_ir.contains("call void @jkt_tensor_release(ptr"));
     }
 
     #[test]
@@ -1408,8 +1560,8 @@ mod tests {
         assert!(
             output
                 .llvm_ir
-                .contains("%weights.tensor.data.0 = call ptr @jkt_tensor_alloc(i64 16)")
+                .contains("%weights.tensor.data.0 = call ptr @jkt_tensor_alloc_in_arena(ptr %__jkatems.arena, i64 16)")
         );
-        assert!(output.llvm_ir.contains("call void @jkt_tensor_free(ptr"));
+        assert!(output.llvm_ir.contains("call void @jkt_tensor_release(ptr"));
     }
 }
