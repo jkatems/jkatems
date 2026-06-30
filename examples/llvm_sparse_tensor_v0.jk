@@ -1,0 +1,12 @@
+module examples.llvm_sparse_tensor_v0
+
+fun main() -> Int32 {
+    sparse: SparseTensor<Int32, shape=[2, 2], pattern="coo"> = sparse_tensor(1, 0, 0, 2)
+    dense: Tensor<Int32, shape=[2, 2]> = tensor(3, 4, 5, 6)
+    product: Tensor<Int32, shape=[2, 2]> = matmul(sparse, dense)
+
+    print(sparse)
+    print(product)
+
+    return 0
+}

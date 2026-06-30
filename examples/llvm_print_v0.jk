@@ -1,0 +1,13 @@
+module examples.llvm_print_v0
+
+fun answer() -> Int32 {
+    base: Int32 = 40
+    bonus: Int32 = 2
+    return base + bonus
+}
+
+fun main() -> Int32 {
+    value: Int32 = answer()
+    print(value)
+    return 0
+}

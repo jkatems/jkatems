@@ -1,0 +1,17 @@
+module examples.llvm_class_method_v0
+
+class Linear () {
+    weights: Tensor<Int32, shape=[2, 2]> = tensor(2, 0, 0, 3)
+
+    fun apply(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
+        return matmul(x, weights)
+    }
+}
+
+fun main() -> Int32 {
+    input: Tensor<Int32, shape=[1, 2]> = tensor(4, 5)
+    output: Tensor<Int32, shape=[1, 2]> = Linear.apply(input)
+
+    print(output)
+    return 0
+}

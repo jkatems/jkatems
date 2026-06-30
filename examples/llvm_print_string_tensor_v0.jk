@@ -1,0 +1,11 @@
+module examples.llvm_print_string_tensor_v0
+
+fun main() -> Int32 {
+    title: String = "tensor demo"
+    values: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+
+    print(title)
+    print(values)
+
+    return 0
+}

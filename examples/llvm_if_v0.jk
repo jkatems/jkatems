@@ -1,0 +1,26 @@
+module examples.llvm_if_v0
+
+fun choose(value: Int32) -> Int32 {
+    result: Int32 = 0
+    offset: Int32 = 35
+
+    if value > 40 {
+        result = 7
+    } else {
+        result = 3
+    }
+
+    return result + offset
+}
+
+fun max(a: Int32, b: Int32) -> Int32 {
+    if a > b {
+        return a
+    } else {
+        return b
+    }
+}
+
+fun main() -> Int32 {
+    return max(choose(50), 1)
+}

@@ -1,0 +1,13 @@
+module examples.llvm_for_v0
+
+fun main() -> Int32 {
+    total: Int32 = 0
+    one: Int32 = 1
+
+    for (i: Int32 = 0; i < 5; i = i + one) {
+        total = total + i
+    }
+
+    print(total)
+    return 0
+}

@@ -1,0 +1,15 @@
+module examples.llvm_read_v0
+
+fun main() -> Int32 {
+    age: Int32 = read("age: ")
+    score: Float64 = read("score: ")
+    enabled: Bool = read("enabled 0/1: ")
+    name: String = read("name: ")
+
+    print(age)
+    print(score)
+    print(enabled)
+    print(name)
+
+    return 0
+}

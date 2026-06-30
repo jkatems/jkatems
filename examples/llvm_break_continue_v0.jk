@@ -1,0 +1,22 @@
+module examples.llvm_break_continue_v0
+
+fun main() -> Int32 {
+    total: Int32 = 0
+    one: Int32 = 1
+    skip: Int32 = 2
+    stop: Int32 = 5
+    limit: Int32 = 8
+
+    for (i: Int32 = 0; i < limit; i = i + one) {
+        if i == skip {
+            continue
+        }
+        if i == stop {
+            break
+        }
+        total = total + i
+    }
+
+    print(total)
+    return 0
+}

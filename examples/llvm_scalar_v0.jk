@@ -1,0 +1,16 @@
+module examples.llvm_scalar_v0
+
+fun add(a: Int32, b: Int32) -> Int32 {
+    result: Int32 = a + b
+    return result
+}
+
+fun score(base: Int32, bonus: Int32) -> Int32 {
+    two: Int32 = 2
+    doubled: Int32 = bonus * two
+    return add(base, doubled)
+}
+
+fun main() -> Int32 {
+    return score(40, 1)
+}

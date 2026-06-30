@@ -1,0 +1,17 @@
+module examples.llvm_print_scalars_v0
+
+fun main() -> Int32 {
+    count: Int32 = 42
+    ok: Bool = true
+    not_ok: Bool = false
+    ratio: Float64 = 3.5
+    small: Float32 = 1.25
+
+    print(count)
+    print(ok)
+    print(not_ok)
+    print(ratio)
+    print(small)
+
+    return 0
+}

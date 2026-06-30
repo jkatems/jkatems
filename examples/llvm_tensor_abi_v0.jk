@@ -1,0 +1,13 @@
+module examples.llvm_tensor_abi_v0
+
+fun passthrough(x: Tensor<Int32, shape=[2, 2]>) -> Tensor<Int32, shape=[2, 2]> {
+    return x
+}
+
+fun main() -> Int32 {
+    values: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+    copied: Tensor<Int32, shape=[2, 2]> = passthrough(values)
+
+    print(copied)
+    return 0
+}

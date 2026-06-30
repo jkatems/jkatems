@@ -1,0 +1,12 @@
+module examples.matmul_v0
+
+import ai.tensor
+import ai.math.matmul
+
+fun main() -> Void {
+    a: Tensor<Int8, shape=[2, 3]>
+    b: Tensor<Int8, shape=[3, 4]>
+    c: Tensor<Int8, shape=[2, 4]> = matmul(a, b)
+
+    print(c)
+}

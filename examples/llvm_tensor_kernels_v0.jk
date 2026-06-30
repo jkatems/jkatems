@@ -1,0 +1,19 @@
+module examples.llvm_tensor_kernels_v0
+
+fun main() -> Int32 {
+    a: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+    b: Tensor<Int32, shape=[2, 2]> = tensor(5, 6, 7, 8)
+    product: Tensor<Int32, shape=[2, 2]> = matmul(a, b)
+
+    signed_values: Tensor<Int32, shape=[2, 2]> = tensor(-1, 2, -3, 4)
+    activated: Tensor<Int32, shape=[2, 2]> = relu(signed_values)
+
+    logits: Tensor<Float64, shape=[1, 2]> = tensor(0.0, 1.0)
+    probabilities: Tensor<Float64, shape=[1, 2]> = softmax(logits)
+
+    print(product)
+    print(activated)
+    print(probabilities)
+
+    return 0
+}

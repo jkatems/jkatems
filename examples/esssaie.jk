@@ -1,0 +1,6 @@
+fun main()->Void {
+    a : Int32 = 45
+    b : Int32 = 87
+
+    print(a+b)
+}

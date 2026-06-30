@@ -1,0 +1,9 @@
+[package]
+name = "jkatems"
+version = "0.1.0"
+source = "src"
+
+[build]
+backend = "llvm-ir"
+
+[dependencies]
