@@ -4,13 +4,14 @@ model Tiny {
     weights: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
 
     fun forward(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
-        return matmul(x, weights)
+        return matmul(x, self.weights)
     }
 }
 
 fun main() -> Int32 {
     input: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
-    output: Tensor<Int32, shape=[1, 2]> = Tiny.forward(input)
+    tiny: Tiny = Tiny()
+    output: Tensor<Int32, shape=[1, 2]> = tiny.forward(input)
 
     print(output)
     return 0

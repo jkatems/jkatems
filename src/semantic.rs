@@ -10,6 +10,9 @@ pub struct SemanticAnalyzer {
     functions: HashMap<String, FunctionSignature>,
     models: HashSet<String>,
     classes: HashSet<String>,
+    class_parents: HashMap<String, String>,
+    class_fields: HashMap<String, Vec<(String, TypeInfo)>>,
+    class_methods: HashMap<String, HashMap<String, MethodSignature>>,
     loop_depth: usize,
 }
 
@@ -119,6 +122,10 @@ impl SemanticAnalyzer {
                                 Some("les noms de classes doivent etre uniques dans la V0"),
                             );
                         }
+                        if let Some(parent) = &class.parent {
+                            self.class_parents
+                                .insert(class.name.clone(), parent.clone());
+                        }
                     }
                     Declaration::Const(_) | Declaration::Var(_) => {}
                 }
@@ -150,16 +157,37 @@ impl SemanticAnalyzer {
                     format!("classe parente `{parent}` inconnue"),
                     Some("declare la classe parente avant ou dans le meme fichier"),
                 );
+            } else if self.class_inherits(parent, &class.name) {
+                self.diagnostics.error(
+                    Some(class.span),
+                    format!("cycle d'heritage detecte pour `{}`", class.name),
+                    Some("la chaine de parents ne doit jamais revenir vers la classe enfant"),
+                );
             }
         }
 
-        let mut field_entries = Vec::new();
+        let mut field_entries = class
+            .parent
+            .as_ref()
+            .and_then(|parent| self.class_fields.get(parent).cloned())
+            .unwrap_or_default();
+        let inherited_field_names = field_entries
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<HashSet<_>>();
         let mut member_names = HashSet::new();
         let mut field_env = Environment::default();
 
         for member in &class.members {
             match member {
                 ClassMember::Const(constant) => {
+                    if inherited_field_names.contains(&constant.name) {
+                        self.diagnostics.error(
+                            Some(constant.span),
+                            format!("champ herite `{}` deja declare", constant.name),
+                            Some("le masquage de champs herites est interdit en V0"),
+                        );
+                    }
                     if !member_names.insert(constant.name.clone()) {
                         self.diagnostics.error(
                             Some(constant.span),
@@ -171,6 +199,13 @@ impl SemanticAnalyzer {
                     field_entries.push((constant.name.clone(), self.resolve_type(&constant.ty)));
                 }
                 ClassMember::Var(field) => {
+                    if inherited_field_names.contains(&field.name) {
+                        self.diagnostics.error(
+                            Some(field.span),
+                            format!("champ herite `{}` deja declare", field.name),
+                            Some("le masquage de champs herites est interdit en V0"),
+                        );
+                    }
                     if !member_names.insert(field.name.clone()) {
                         self.diagnostics.error(
                             Some(field.span),
@@ -193,14 +228,80 @@ impl SemanticAnalyzer {
                             Some("une classe ne peut pas contenir deux membres avec le meme nom"),
                         );
                     }
+                    self.check_method_override(class, function);
                 }
             }
         }
 
+        self.class_fields
+            .insert(class.name.clone(), field_entries.clone());
+
+        let mut methods = class
+            .parent
+            .as_ref()
+            .and_then(|parent| self.class_methods.get(parent).cloned())
+            .unwrap_or_default();
         for member in &class.members {
             if let ClassMember::Function(function) = member {
-                self.analyze_function(function, &field_entries);
+                methods.insert(function.name.clone(), self.method_signature(function));
             }
+        }
+        self.class_methods.insert(class.name.clone(), methods);
+
+        for member in &class.members {
+            if let ClassMember::Function(function) = member {
+                let param_names: HashSet<_> = function
+                    .params
+                    .iter()
+                    .map(|param| param.name.as_str())
+                    .collect();
+                let mut method_entries =
+                    vec![("self".to_string(), TypeInfo::Class(class.name.clone()))];
+                if let Some(parent) = &class.parent {
+                    method_entries.push(("super".to_string(), TypeInfo::Class(parent.clone())));
+                }
+                method_entries.extend(
+                    field_entries
+                        .iter()
+                        .filter(|(name, _)| !param_names.contains(name.as_str()))
+                        .cloned(),
+                );
+                self.analyze_function(function, &method_entries);
+            }
+        }
+    }
+
+    fn check_method_override(&mut self, class: &ClassDecl, function: &FunctionDecl) {
+        let Some(parent) = class.parent.as_ref() else {
+            return;
+        };
+        let Some(parent_methods) = self.class_methods.get(parent) else {
+            return;
+        };
+        let Some(parent_signature) = parent_methods.get(&function.name).cloned() else {
+            return;
+        };
+        let actual = self.method_signature(function);
+        if actual.params != parent_signature.params
+            || actual.return_type != parent_signature.return_type
+        {
+            self.diagnostics.error(
+                Some(function.span),
+                format!("override incompatible pour `{}`", function.name),
+                Some("une methode override doit garder exactement les memes parametres et le meme type de retour en V0"),
+            );
+        }
+    }
+
+    fn method_signature(&mut self, function: &FunctionDecl) -> MethodSignature {
+        MethodSignature {
+            params: function
+                .params
+                .iter()
+                .map(|param| self.resolve_type(&param.ty))
+                .collect(),
+            return_type: self.resolve_type(&function.return_type),
+            span: function.span,
         }
     }
 
@@ -230,7 +331,20 @@ impl SemanticAnalyzer {
 
         for member in &model.members {
             if let ModelMember::Function(function) = member {
-                self.analyze_function(function, &field_entries);
+                let param_names: HashSet<_> = function
+                    .params
+                    .iter()
+                    .map(|param| param.name.as_str())
+                    .collect();
+                let mut method_entries =
+                    vec![("self".to_string(), TypeInfo::Model(model.name.clone()))];
+                method_entries.extend(
+                    field_entries
+                        .iter()
+                        .filter(|(name, _)| !param_names.contains(name.as_str()))
+                        .cloned(),
+                );
+                self.analyze_function(function, &method_entries);
             }
         }
     }
@@ -266,6 +380,10 @@ impl SemanticAnalyzer {
                 },
                 &mut self.diagnostics,
             );
+        }
+        for param in &function.params {
+            let ty = self.resolve_type(&param.ty);
+            self.check_tensor_shape_dimensions(&ty, &env, param.span);
         }
 
         self.analyze_block(&function.body, &mut env, Some(&expected_return));
@@ -411,6 +529,7 @@ impl SemanticAnalyzer {
 
     fn analyze_const_decl(&mut self, decl: &ConstDecl, env: &mut Environment) {
         let expected = self.resolve_type(&decl.ty);
+        self.check_tensor_shape_dimensions(&expected, env, decl.span);
         let actual = self.infer_expr(&decl.value, env);
         self.check_assignment(&expected, &actual, &decl.value, decl.span);
         self.check_tensor_initializer_shape(&expected, &decl.value, decl.span);
@@ -428,6 +547,7 @@ impl SemanticAnalyzer {
 
     fn analyze_var_decl(&mut self, decl: &VarDecl, env: &mut Environment) {
         let expected = self.resolve_type(&decl.ty);
+        self.check_tensor_shape_dimensions(&expected, env, decl.span);
 
         if let Some(initializer) = &decl.initializer {
             let actual = self.infer_expr(initializer, env);
@@ -447,6 +567,33 @@ impl SemanticAnalyzer {
     }
 
     fn analyze_assignment(&mut self, assignment: &Assignment, env: &mut Environment) {
+        if let Some((object_name, field)) = assignment.target.split_once('.') {
+            let object_ty = env
+                .lookup(object_name)
+                .map(|entry| entry.ty.clone())
+                .unwrap_or(TypeInfo::Unknown);
+            let expected = match object_ty {
+                TypeInfo::Class(ref name) => self.class_fields.get(name).and_then(|fields| {
+                    fields
+                        .iter()
+                        .find(|(candidate, _)| candidate == field)
+                        .map(|(_, ty)| ty.clone())
+                }),
+                _ => None,
+            };
+            let actual = self.infer_expr(&assignment.value, env);
+            if let Some(expected) = expected {
+                self.check_assignment(&expected, &actual, &assignment.value, assignment.span);
+            } else if object_ty != TypeInfo::Unknown {
+                self.diagnostics.error(
+                    Some(assignment.span),
+                    format!("champ `{field}` introuvable pour `{object_name}`"),
+                    Some("verifie le nom du champ"),
+                );
+            }
+            return;
+        }
+
         let Some(entry) = env.lookup(&assignment.target).cloned() else {
             self.diagnostics.error(
                 Some(assignment.span),
@@ -483,6 +630,46 @@ impl SemanticAnalyzer {
         }
     }
 
+    fn check_tensor_shape_dimensions(&mut self, ty: &TypeInfo, env: &Environment, span: Span) {
+        let shape = match ty {
+            TypeInfo::Tensor { shape, .. } | TypeInfo::SparseTensor { shape, .. } => shape,
+            _ => return,
+        };
+
+        for dimension in shape {
+            let ShapeDimension::Named(name) = dimension else {
+                continue;
+            };
+            let Some(entry) = env.lookup(name) else {
+                self.diagnostics.error(
+                    Some(span),
+                    format!("dimension de shape `{name}` non declaree"),
+                    Some("declare une variable entiere avant de l'utiliser dans shape=[...]"),
+                );
+                continue;
+            };
+            if !matches!(
+                entry.ty,
+                TypeInfo::Numeric(
+                    NumericKind::Int8
+                        | NumericKind::Int16
+                        | NumericKind::Int32
+                        | NumericKind::Int64
+                        | NumericKind::UInt8
+                        | NumericKind::UInt16
+                        | NumericKind::UInt32
+                        | NumericKind::UInt64
+                )
+            ) {
+                self.diagnostics.error(
+                    Some(span),
+                    format!("dimension de shape `{name}` non entiere"),
+                    Some("utilise un type entier pour les dimensions dynamiques"),
+                );
+            }
+        }
+    }
+
     fn infer_expr(&mut self, expr: &Expr, env: &mut Environment) -> TypeInfo {
         match expr {
             Expr::Literal(literal) => match literal {
@@ -506,9 +693,41 @@ impl SemanticAnalyzer {
                     TypeInfo::Unknown
                 }
             },
-            Expr::Member { object, .. } => {
-                self.infer_expr(object, env);
-                TypeInfo::Unknown
+            Expr::Member {
+                object,
+                field,
+                span,
+            } => {
+                let object_ty = self.infer_expr(object, env);
+                match &object_ty {
+                    TypeInfo::Class(name) => self
+                        .class_fields
+                        .get(name)
+                        .and_then(|fields| {
+                            fields
+                                .iter()
+                                .find(|(candidate, _)| candidate == field)
+                                .map(|(_, ty)| ty.clone())
+                        })
+                        .unwrap_or_else(|| {
+                            self.diagnostics.error(
+                                Some(*span),
+                                format!("champ `{field}` absent de `{name}`"),
+                                Some("verifie la declaration de la classe ou de son parent"),
+                            );
+                            TypeInfo::Unknown
+                        }),
+                    TypeInfo::Model(_) => TypeInfo::Unknown,
+                    TypeInfo::Unknown => TypeInfo::Unknown,
+                    actual => {
+                        self.diagnostics.error(
+                            Some(*span),
+                            format!("acces membre sur {actual}, instance attendue"),
+                            None,
+                        );
+                        TypeInfo::Unknown
+                    }
+                }
             }
             Expr::Call {
                 callee,
@@ -540,6 +759,24 @@ impl SemanticAnalyzer {
     ) -> TypeInfo {
         for type_arg in type_args {
             self.resolve_type(type_arg);
+        }
+
+        if let Expr::Member { object, .. } = callee {
+            let object_ty = self.infer_expr(object, env);
+            for arg in args {
+                self.infer_expr(arg, env);
+            }
+            return match object_ty {
+                TypeInfo::Class(_) | TypeInfo::Model(_) | TypeInfo::Unknown => TypeInfo::Unknown,
+                actual => {
+                    self.diagnostics.error(
+                        Some(span),
+                        format!("appel de methode sur {actual}, instance attendue"),
+                        None,
+                    );
+                    TypeInfo::Unknown
+                }
+            };
         }
 
         if let Expr::Identifier { name, .. } = callee {
@@ -588,6 +825,23 @@ impl SemanticAnalyzer {
         callee_type: TypeInfo,
     ) -> TypeInfo {
         match name {
+            name if self.models.contains(name) || self.classes.contains(name) => {
+                if !type_args.is_empty() {
+                    self.diagnostics.error(
+                        Some(span),
+                        format!("constructeur `{name}` ne prend pas d'argument generique en V0"),
+                        None,
+                    );
+                }
+                for arg in args {
+                    self.infer_expr(arg, env);
+                }
+                if self.models.contains(name) {
+                    TypeInfo::Model(name.to_string())
+                } else {
+                    TypeInfo::Class(name.to_string())
+                }
+            }
             "print" => {
                 self.expect_arity(name, args, 1, span);
                 for arg in args {
@@ -625,7 +879,7 @@ impl SemanticAnalyzer {
                 }
                 TypeInfo::Numeric(NumericKind::Int32)
             }
-            "tensor" | "sparse_tensor" => {
+            "tensor" | "sparse_tensor" | "sparse_coo" | "sparse_csr" => {
                 if !type_args.is_empty() {
                     self.diagnostics.error(
                         Some(span),
@@ -772,15 +1026,95 @@ impl SemanticAnalyzer {
                     _ => TypeInfo::Unknown,
                 }
             }
-            "load_model" | "load_tensor" | "profile_time" | "profile_memory" => {
+            "to_sparse_coo" | "to_sparse_csr" => {
+                self.expect_arity(name, args, 1, span);
+                let Some(input) = args.first() else {
+                    return TypeInfo::Unknown;
+                };
+                match self.infer_expr(input, env) {
+                    TypeInfo::Tensor { element, shape }
+                    | TypeInfo::SparseTensor { element, shape, .. } => TypeInfo::SparseTensor {
+                        element,
+                        shape,
+                        pattern: if name == "to_sparse_coo" {
+                            "coo".to_string()
+                        } else {
+                            "csr".to_string()
+                        },
+                    },
+                    actual if actual != TypeInfo::Unknown => {
+                        self.diagnostics.error(
+                            Some(input.span()),
+                            format!("{name} attend un Tensor, recu {actual}"),
+                            Some("utilise to_sparse_coo(tensor) ou to_sparse_csr(tensor)"),
+                        );
+                        TypeInfo::Unknown
+                    }
+                    _ => TypeInfo::Unknown,
+                }
+            }
+            "to_dense" => {
+                self.expect_arity(name, args, 1, span);
+                let Some(input) = args.first() else {
+                    return TypeInfo::Unknown;
+                };
+                match self.infer_expr(input, env) {
+                    TypeInfo::Tensor { element, shape }
+                    | TypeInfo::SparseTensor { element, shape, .. } => {
+                        TypeInfo::Tensor { element, shape }
+                    }
+                    actual if actual != TypeInfo::Unknown => {
+                        self.diagnostics.error(
+                            Some(input.span()),
+                            format!("{name} attend un Tensor, recu {actual}"),
+                            Some("utilise to_dense(sparse) pour reconstruire un Tensor dense"),
+                        );
+                        TypeInfo::Unknown
+                    }
+                    _ => TypeInfo::Unknown,
+                }
+            }
+            "load_model" => {
+                self.expect_arity(name, args, 1, span);
+                if let Some(path) = args.first() {
+                    let actual = self.infer_expr(path, env);
+                    if actual != TypeInfo::String && actual != TypeInfo::Unknown {
+                        self.diagnostics.error(
+                            Some(path.span()),
+                            format!("load_model attend un chemin String, recu {actual}"),
+                            Some("exemple: layer: Linear = load_model(\"linear.jkm\")"),
+                        );
+                    }
+                }
+                TypeInfo::Unknown
+            }
+            "load_tensor" | "profile_time" | "profile_memory" => {
                 for arg in args {
                     self.infer_expr(arg, env);
                 }
                 TypeInfo::Unknown
             }
             "save_model" => {
-                for arg in args {
-                    self.infer_expr(arg, env);
+                self.expect_arity(name, args, 2, span);
+                if let Some(model) = args.first() {
+                    match self.infer_expr(model, env) {
+                        TypeInfo::Model(_) | TypeInfo::Class(_) | TypeInfo::Unknown => {}
+                        actual => self.diagnostics.error(
+                            Some(model.span()),
+                            format!("save_model attend une instance model/class, recu {actual}"),
+                            Some("exemple: save_model(layer, \"linear.jkm\")"),
+                        ),
+                    }
+                }
+                if let Some(path) = args.get(1) {
+                    let actual = self.infer_expr(path, env);
+                    if actual != TypeInfo::String && actual != TypeInfo::Unknown {
+                        self.diagnostics.error(
+                            Some(path.span()),
+                            format!("save_model attend un chemin String, recu {actual}"),
+                            Some("exemple: save_model(layer, \"linear.jkm\")"),
+                        );
+                    }
                 }
                 TypeInfo::Void
             }
@@ -871,7 +1205,11 @@ impl SemanticAnalyzer {
             return TypeInfo::Unknown;
         }
 
-        if left_shape[1] != right_shape[0] {
+        if let (Some(left_inner), Some(right_inner)) = (
+            shape_dimension_literal(&left_shape[1]),
+            shape_dimension_literal(&right_shape[0]),
+        ) && left_inner != right_inner
+        {
             self.diagnostics.error(
                 Some(span),
                 format!(
@@ -895,7 +1233,7 @@ impl SemanticAnalyzer {
 
         TypeInfo::Tensor {
             element: left_element,
-            shape: vec![left_shape[0], right_shape[1]],
+            shape: vec![left_shape[0].clone(), right_shape[1].clone()],
         }
     }
 
@@ -1103,11 +1441,11 @@ impl SemanticAnalyzer {
 
         match pattern {
             Some((pattern, pattern_span)) => {
-                if !matches!(pattern.as_str(), "2:4" | "csr" | "coo") {
+                if !matches!(pattern.as_str(), "csr" | "coo") {
                     self.diagnostics.error(
                         Some(pattern_span),
                         format!("pattern sparse `{pattern}` non supporte en V0"),
-                        Some("patterns acceptes: \"2:4\", \"csr\", \"coo\""),
+                        Some("patterns acceptes: \"csr\", \"coo\""),
                     );
                 }
                 TypeInfo::SparseTensor {
@@ -1185,7 +1523,7 @@ impl SemanticAnalyzer {
         generic_name: &str,
         args: &[TypeArg],
         span: Span,
-    ) -> Option<Vec<usize>> {
+    ) -> Option<Vec<ShapeDimension>> {
         let shape = args.iter().find_map(|arg| {
             if let TypeArg::Shape { dimensions, span } = arg {
                 Some((dimensions.clone(), *span))
@@ -1212,7 +1550,10 @@ impl SemanticAnalyzer {
             return None;
         }
 
-        if shape.contains(&0) {
+        if shape
+            .iter()
+            .any(|dimension| matches!(dimension, ShapeDimension::Literal(0)))
+        {
             self.diagnostics.error(
                 Some(shape_span),
                 "dimension 0 interdite",
@@ -1319,12 +1660,16 @@ impl SemanticAnalyzer {
         let Expr::Identifier { name, .. } = callee.as_ref() else {
             return;
         };
-        if name != "tensor" && name != "sparse_tensor" {
+        if !matches!(
+            name.as_str(),
+            "tensor" | "sparse_tensor" | "sparse_coo" | "sparse_csr"
+        ) {
             return;
         }
 
-        let expected_len = shape.iter().product::<usize>();
-        if args.len() != expected_len {
+        if let Some(expected_len) = static_shape_element_count(shape)
+            && args.len() != expected_len
+        {
             self.diagnostics.error(
                 Some(span),
                 format!(
@@ -1347,18 +1692,57 @@ impl SemanticAnalyzer {
         }
 
         match expected {
+            TypeInfo::Tensor {
+                element: expected_element,
+                shape: expected_shape,
+            } => matches!(
+                actual,
+                TypeInfo::Tensor {
+                    element,
+                    shape
+                } if expected_element == element && shapes_compatible(expected_shape, shape)
+            ),
+            TypeInfo::SparseTensor {
+                element: expected_element,
+                shape: expected_shape,
+                pattern: expected_pattern,
+            } => matches!(
+                actual,
+                TypeInfo::SparseTensor {
+                    element,
+                    shape,
+                    pattern
+                } if expected_element == element
+                    && expected_pattern == pattern
+                    && shapes_compatible(expected_shape, shape)
+            ),
             TypeInfo::Numeric(kind) => self.literal_fits_numeric(kind, expr),
             TypeInfo::Model(expected) => {
                 matches!(actual, TypeInfo::Model(actual) if expected == actual)
             }
             TypeInfo::Class(expected) => {
-                matches!(actual, TypeInfo::Class(actual) if expected == actual)
+                matches!(actual, TypeInfo::Class(actual) if expected == actual || self.class_inherits(actual, expected))
             }
             TypeInfo::Named(expected) => {
                 matches!(actual, TypeInfo::Named(actual) if expected == actual)
             }
             _ => false,
         }
+    }
+
+    fn class_inherits(&self, child: &str, parent: &str) -> bool {
+        let mut cursor = child;
+        let mut visited = HashSet::new();
+        while let Some(next) = self.class_parents.get(cursor) {
+            if !visited.insert(cursor.to_string()) {
+                return false;
+            }
+            if next == parent {
+                return true;
+            }
+            cursor = next;
+        }
+        false
     }
 
     fn literal_fits_numeric(&self, kind: &NumericKind, expr: &Expr) -> bool {
@@ -1410,6 +1794,14 @@ impl SemanticAnalyzer {
 
 #[derive(Clone, Debug)]
 struct FunctionSignature {
+    params: Vec<TypeInfo>,
+    return_type: TypeInfo,
+    #[allow(dead_code)]
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+struct MethodSignature {
     params: Vec<TypeInfo>,
     return_type: TypeInfo,
     #[allow(dead_code)]
@@ -1471,11 +1863,11 @@ enum TypeInfo {
     Numeric(NumericKind),
     Tensor {
         element: NumericKind,
-        shape: Vec<usize>,
+        shape: Vec<ShapeDimension>,
     },
     SparseTensor {
         element: NumericKind,
-        shape: Vec<usize>,
+        shape: Vec<ShapeDimension>,
         pattern: String,
     },
     Model(String),
@@ -1598,13 +1990,43 @@ impl fmt::Display for NumericKind {
     }
 }
 
-fn tensor_parts(ty: &TypeInfo) -> Option<(NumericKind, Vec<usize>)> {
+fn tensor_parts(ty: &TypeInfo) -> Option<(NumericKind, Vec<ShapeDimension>)> {
     match ty {
         TypeInfo::Tensor { element, shape } | TypeInfo::SparseTensor { element, shape, .. } => {
             Some((*element, shape.clone()))
         }
         _ => None,
     }
+}
+
+fn shape_dimension_literal(dimension: &ShapeDimension) -> Option<usize> {
+    match dimension {
+        ShapeDimension::Literal(value) => Some(*value),
+        ShapeDimension::Named(_) => None,
+    }
+}
+
+fn static_shape_element_count(shape: &[ShapeDimension]) -> Option<usize> {
+    shape
+        .iter()
+        .map(shape_dimension_literal)
+        .try_fold(1usize, |acc, value| value.map(|value| acc * value))
+}
+
+fn shapes_compatible(expected: &[ShapeDimension], actual: &[ShapeDimension]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(actual.iter())
+            .all(|(expected, actual)| {
+                match (
+                    shape_dimension_literal(expected),
+                    shape_dimension_literal(actual),
+                ) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    _ => true,
+                }
+            })
 }
 
 fn literal_int_value(expr: &Expr) -> Option<i128> {
@@ -1738,6 +2160,56 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unknown_dynamic_shape_dimension() {
+        let source = r#"
+        fun main() -> Void {
+            values: Tensor<Int32, shape=[batch, 2]> = tensor(1, 2, 3, 4)
+        }
+        "#;
+
+        let diagnostics = analyze(source).expect_err("semantic analysis should fail");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("non declaree"))
+        );
+    }
+
+    #[test]
+    fn rejects_non_integer_dynamic_shape_dimension() {
+        let source = r#"
+        fun main() -> Void {
+            batch: Float64 = 2.0
+            values: Tensor<Int32, shape=[batch, 2]> = tensor(1, 2, 3, 4)
+        }
+        "#;
+
+        let diagnostics = analyze(source).expect_err("semantic analysis should fail");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("non entiere"))
+        );
+    }
+
+    #[test]
+    fn accepts_dynamic_shape_signature_with_different_local_dimension_name() {
+        let source = r#"
+        fun echo(batch: Int64, x: Tensor<Int32, shape=[batch, 2]>) -> Tensor<Int32, shape=[batch, 2]> {
+            return x
+        }
+
+        fun main() -> Void {
+            n: Int64 = 2
+            values: Tensor<Int32, shape=[n, 2]> = tensor(1, 2, 3, 4)
+            copied: Tensor<Int32, shape=[n, 2]> = echo(n, values)
+        }
+        "#;
+
+        assert!(analyze(source).is_ok());
+    }
+
+    #[test]
     fn accepts_class_with_declared_parent() {
         let source = r#"
         class Base () {
@@ -1769,6 +2241,70 @@ mod tests {
             diagnostics
                 .iter()
                 .any(|diagnostic| diagnostic.message.contains("classe parente"))
+        );
+    }
+
+    #[test]
+    fn rejects_incompatible_override_signature() {
+        let source = r#"
+        class Base () {
+            fun apply(x: Int32) -> Int32 {
+                return x
+            }
+        }
+
+        class Child (Base) {
+            fun apply(x: Float64) -> Int32 {
+                return 1
+            }
+        }
+        "#;
+
+        let diagnostics = analyze(source).expect_err("semantic analysis should fail");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("override incompatible"))
+        );
+    }
+
+    #[test]
+    fn rejects_inheritance_cycle() {
+        let source = r#"
+        class A (B) {
+            id: Int32
+        }
+
+        class B (A) {
+            id: Int32
+        }
+        "#;
+
+        let diagnostics = analyze(source).expect_err("semantic analysis should fail");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("cycle d'heritage"))
+        );
+    }
+
+    #[test]
+    fn rejects_inherited_field_shadowing() {
+        let source = r#"
+        class Base () {
+            id: Int32
+        }
+
+        class Child (Base) {
+            id: Int32
+        }
+        "#;
+
+        let diagnostics = analyze(source).expect_err("semantic analysis should fail");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("champ herite"))
         );
     }
 }

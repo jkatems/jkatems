@@ -27,7 +27,13 @@ pub enum BackendTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Dependency {
     pub name: String,
-    pub path: String,
+    pub requirement: DependencyRequirement,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DependencyRequirement {
+    Path(String),
+    Version(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -232,7 +238,7 @@ impl<'a> ManifestParser<'a> {
         }
 
         if value.is_empty() {
-            self.error(line, "chemin de dependance vide", None);
+            self.error(line, "dependance vide interdite", None);
             return;
         }
 
@@ -247,7 +253,11 @@ impl<'a> ManifestParser<'a> {
 
         self.dependencies.push(Dependency {
             name: key.to_string(),
-            path: value,
+            requirement: if is_valid_version(&value) {
+                DependencyRequirement::Version(value)
+            } else {
+                DependencyRequirement::Path(value)
+            },
         });
     }
 
@@ -347,7 +357,31 @@ mod tests {
         .expect("manifest should parse");
 
         assert_eq!(manifest.dependencies.len(), 1);
-        assert_eq!(manifest.dependencies[0].path, "../ai_core");
+        assert_eq!(
+            manifest.dependencies[0].requirement,
+            DependencyRequirement::Path("../ai_core".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_versioned_dependencies() {
+        let manifest = parse_manifest(
+            r#"
+            [package]
+            name = "demo"
+            version = "0.1.0"
+
+            [dependencies]
+            ai_core = "1.2.3"
+            "#,
+        )
+        .expect("manifest should parse");
+
+        assert_eq!(manifest.dependencies.len(), 1);
+        assert_eq!(
+            manifest.dependencies[0].requirement,
+            DependencyRequirement::Version("1.2.3".to_string())
+        );
     }
 
     #[test]

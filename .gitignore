@@ -1,5 +1,12 @@
+target/
+.jkatems/
+
+.agents/
+.codex/
 doc/
-
-.agents
-.codex
-
+constat.md
+configuration.md
+CONTEXTE_REPRISE.md
+documentation.md
+implementation_roadmap.md
+conseil.md

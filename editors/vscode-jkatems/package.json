@@ -1,0 +1,49 @@
+{
+  "name": "jkatems-vscode",
+  "displayName": "Jkatems",
+  "description": "Language support for Jkatems .jk and .jkatems files.",
+  "version": "0.1.0",
+  "publisher": "jkatems",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:jkatems"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "jkatems",
+        "aliases": [
+          "Jkatems",
+          "jkatems"
+        ],
+        "extensions": [
+          ".jk",
+          ".jkatems"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "configuration": {
+      "title": "Jkatems",
+      "properties": {
+        "jkatems.serverPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the jkatems executable. Empty uses ./target/debug/jkatems in the workspace, then PATH."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0"
+  }
+}

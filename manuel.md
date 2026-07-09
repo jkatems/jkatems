@@ -1,38 +1,34 @@
 # Manuel d'apprentissage Jkatems
 
-Etat du manuel: 2026-06-28.
+Derniere mise a jour: 2026-07-09.
 
-Ce manuel apprend Jkatems par la pratique. Il suit ce qui fonctionne actuellement dans le compilateur, sans vendre comme fini ce qui est encore dans la roadmap.
+Ce manuel sert a apprendre Jkatems dans l'etat actuel du compilateur. Il ne decrit pas une idee abstraite du langage: il decrit ce qui est deja implemente, testable et utilisable avec les commandes du depot.
 
-## 1. Installer et verifier l'environnement
+Jkatems est un langage compile vers LLVM IR, pense pour ecrire du code classique et du code IA avec des Tensors, des modeles, de la persistance de poids, des optimisations IR et un outillage de developpement.
 
-Il faut avoir:
+## 1. Installer l'environnement
 
-- Rust et Cargo ;
-- LLVM ;
-- clang ;
-- lld.
+Il faut avoir Rust, Cargo, LLVM, Clang et LLD.
 
 Dans le dossier du projet:
 
 ```bash
 cargo test
+cargo run -- --help
 ```
 
-Puis compile un premier exemple:
+Pour compiler un premier programme:
 
 ```bash
 cargo run -- build examples/llvm_scalar_v0.jk
 target/jkatems/llvm_scalar_v0
 ```
 
-Si la commande `build` reussit, le compilateur sait produire un executable natif.
+Si l'executable est produit, le pipeline lexer -> parser -> analyse semantique -> IR -> LLVM -> binaire fonctionne.
 
-## 2. Comprendre un programme Jkatems
+## 2. Premier programme
 
-Un programme Jkatems utilise l'extension `.jk`.
-
-Exemple:
+Un fichier Jkatems utilise l'extension `.jk`.
 
 ```jk
 module examples.first
@@ -43,74 +39,42 @@ fun main() -> Int32 {
 }
 ```
 
-Points importants:
-
-- `module` nomme le fichier ;
-- `fun main() -> Int32` declare le point d'entree ;
-- `print(...)` affiche une valeur ;
-- `return 0` termine le programme avec un code de succes.
-
-Pour tester un fichier:
+Les commandes utiles au debut:
 
 ```bash
-cargo run -- check mon_fichier.jk
-cargo run -- build mon_fichier.jk
+cargo run -- tokens fichier.jk
+cargo run -- ast fichier.jk
+cargo run -- check fichier.jk
+cargo run -- llvm-ir fichier.jk
+cargo run -- build fichier.jk
 ```
 
-## 3. Variables
+`check` verifie le programme sans produire d'executable. `build` compile vers un binaire natif.
 
-La forme generale est:
+## 3. Variables et types
 
-```jk
-nom: Type = valeur
-```
-
-Exemple:
+Une variable locale s'ecrit avec un type explicite:
 
 ```jk
 fun main() -> Int32 {
     age: Int32 = 23
-    ready: Bool = true
-    message: String = "ok"
+    score: Float64 = 3.5
+    ok: Bool = true
+    message: String = "pret"
 
     print(age)
-    print(ready)
+    print(score)
+    print(ok)
     print(message)
     return 0
 }
 ```
 
-Dans la version actuelle, une variable locale doit avoir une valeur initiale.
+Les types courants sont `Bool`, `String`, `Int32`, `Int64`, `Float32`, `Float64`, `Tensor<..., shape=[...]>` et `SparseTensor<..., shape=[...], pattern="...">`.
 
-## 4. Types utiles
+Une variable locale doit actuellement etre initialisee au moment de sa declaration.
 
-Commence avec ces types:
-
-- `Bool` pour `true` ou `false` ;
-- `String` pour du texte ;
-- `Int32` pour les entiers habituels ;
-- `Float64` pour les nombres flottants ;
-- `Tensor<Int32, shape=[...]>` pour les tenseurs entiers ;
-- `Tensor<Float64, shape=[...]>` pour les tenseurs flottants.
-
-Exemple:
-
-```jk
-fun main() -> Int32 {
-    count: Int32 = 42
-    score: Float64 = 3.5
-    ok: Bool = true
-
-    print(count)
-    print(score)
-    print(ok)
-    return 0
-}
-```
-
-## 5. Fonctions
-
-Une fonction declare ses parametres et son type de retour:
+## 4. Fonctions
 
 ```jk
 fun add(a: Int32, b: Int32) -> Int32 {
@@ -124,89 +88,21 @@ fun main() -> Int32 {
 }
 ```
 
-Ici:
+Les parametres et le retour sont types. Les Tensors peuvent aussi etre passes entre fonctions: le compilateur utilise une ABI par descripteur et gere la memoire cote runtime.
 
-- `add` prend deux `Int32` ;
-- elle retourne un `Int32` ;
-- `main` appelle `add`.
-
-## 6. Conditions
-
-```jk
-fun main() -> Int32 {
-    score: Int32 = 80
-
-    if score >= 50 {
-        print("reussi")
-    } else {
-        print("echoue")
-    }
-
-    return 0
-}
-```
-
-La condition doit produire un `Bool`.
-
-## 7. Boucle while
-
-```jk
-fun main() -> Int32 {
-    i: Int32 = 0
-    one: Int32 = 1
-
-    while i < 3 {
-        print(i)
-        i = i + one
-    }
-
-    return 0
-}
-```
-
-Utilise `while` quand tu ne sais pas forcement combien de tours seront executes.
-
-## 8. Boucle for
+## 5. Conditions et boucles
 
 ```jk
 fun main() -> Int32 {
     total: Int32 = 0
     one: Int32 = 1
 
-    for (i: Int32 = 0; i < 5; i = i + one) {
-        total = total + i
-    }
-
-    print(total)
-    return 0
-}
-```
-
-La boucle `for` a trois parties:
-
-```text
-initialisation ; condition ; mise a jour
-```
-
-## 9. break et continue
-
-`continue` saute au tour suivant.
-
-`break` quitte la boucle.
-
-```jk
-fun main() -> Int32 {
-    total: Int32 = 0
-    one: Int32 = 1
-    skip: Int32 = 2
-    stop: Int32 = 5
-
-    for (i: Int32 = 0; i < 8; i = i + one) {
-        if i == skip {
+    for (i: Int32 = 0; i < 10; i = i + one) {
+        if i == 5 {
             continue
         }
 
-        if i == stop {
+        if i == 8 {
             break
         }
 
@@ -218,28 +114,13 @@ fun main() -> Int32 {
 }
 ```
 
-## 10. Afficher avec print
+Jkatems supporte `if/else`, `while`, `for`, `break` et `continue` dans le backend LLVM actuel.
 
-`print` accepte plusieurs types:
+## 6. Lire et afficher
 
-```jk
-fun main() -> Int32 {
-    print(42)
-    print(true)
-    print(false)
-    print(3.5)
-    print("texte")
-    return 0
-}
-```
+`print` accepte les entiers, flottants, booleens, chaines, Tensors et SparseTensors.
 
-Pour les Tensors, `print` affiche d'abord l'entete, puis les elements.
-
-## 11. Lire une entree utilisateur avec read
-
-`read` lit une valeur depuis le terminal. Le type lu vient de la variable dans laquelle tu stockes le resultat.
-
-Exemple:
+`read` lit une valeur depuis l'entree standard selon le type attendu:
 
 ```jk
 fun main() -> Int32 {
@@ -256,286 +137,191 @@ fun main() -> Int32 {
 }
 ```
 
-Compile et lance l'exemple officiel:
+`input("texte")` est accepte comme alias de `read("texte")`. Pour `Bool`, `0` signifie `false` et `1` signifie `true`.
 
-```bash
-cargo run -- build examples/llvm_read_v0.jk
-target/jkatems/llvm_read_v0
-```
+## 7. Tensors denses
 
-Tu peux aussi simuler une saisie:
-
-```bash
-printf '12\n3.5\n1\nJkatems\n' | target/jkatems/llvm_read_v0
-```
-
-Notes V0:
-
-- `input("texte")` est accepte comme alias de `read("texte")` ;
-- `Bool` se lit avec `0` pour `false` et `1` pour `true` ;
-- `String` lit un mot sans espace, limite a 255 caracteres ;
-- une lecture invalide affiche une erreur runtime et termine le programme.
-
-## 12. Creer un Tensor
-
-Un Tensor doit avoir un type explicite avec une shape:
-
-```jk
-fun main() -> Int32 {
-    values: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
-    print(values)
-    return 0
-}
-```
-
-La shape `[2, 2]` demande 4 valeurs.
-
-Si tu ecris seulement 3 valeurs, le compilateur doit refuser:
-
-```jk
-values: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3)
-```
-
-## 13. Faire un matmul
-
-`matmul` fait un produit matriciel dense 2D:
+Un Tensor a un type d'element et une shape.
 
 ```jk
 fun main() -> Int32 {
     a: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
     b: Tensor<Int32, shape=[2, 2]> = tensor(5, 6, 7, 8)
-    product: Tensor<Int32, shape=[2, 2]> = matmul(a, b)
+    c: Tensor<Int32, shape=[2, 2]> = matmul(a, b)
 
-    print(product)
+    print(c)
     return 0
 }
 ```
 
-Resultat attendu:
+Kernels CPU disponibles:
 
-```text
-Tensor<Int32, shape=[2, 2]>
-19
-22
-43
-50
-```
+- `matmul(a, b)` pour le produit matriciel 2D ;
+- `relu(x)` pour l'activation ReLU ;
+- `softmax(x)` pour les probabilites sur Tensor flottant ;
+- `print(x)` pour inspecter un Tensor.
 
-Regle importante:
-
-```text
-[m, k] x [k, n] -> [m, n]
-```
-
-Donc les dimensions internes doivent correspondre.
-
-## 14. Utiliser relu
-
-`relu` remplace les valeurs negatives par zero.
+Les shapes peuvent etre statiques ou dynamiques:
 
 ```jk
-fun main() -> Int32 {
-    values: Tensor<Int32, shape=[2, 2]> = tensor(-1, 2, -3, 4)
-    activated: Tensor<Int32, shape=[2, 2]> = relu(values)
-
-    print(activated)
-    return 0
-}
-```
-
-Resultat:
-
-```text
-Tensor<Int32, shape=[2, 2]>
-0
-2
-0
-4
-```
-
-## 15. Utiliser softmax
-
-`softmax` fonctionne actuellement sur `Float32` et `Float64`.
-
-```jk
-fun main() -> Int32 {
-    logits: Tensor<Float64, shape=[1, 2]> = tensor(0.0, 1.0)
-    probabilities: Tensor<Float64, shape=[1, 2]> = softmax(logits)
-
-    print(probabilities)
-    return 0
-}
-```
-
-Resultat approximatif:
-
-```text
-Tensor<Float64, shape=[1, 2]>
-0.268941
-0.731059
-```
-
-## 16. Passer un Tensor entre fonctions
-
-Tu peux retourner un Tensor depuis une fonction:
-
-```jk
-fun passthrough(x: Tensor<Int32, shape=[2, 2]>) -> Tensor<Int32, shape=[2, 2]> {
+fun echo(n: Int64, x: Tensor<Int32, shape=[n, 2]>) -> Tensor<Int32, shape=[n, 2]> {
     return x
 }
-
-fun main() -> Int32 {
-    values: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
-    copied: Tensor<Int32, shape=[2, 2]> = passthrough(values)
-
-    print(copied)
-    return 0
-}
 ```
 
-En interne, le compilateur utilise une ABI Tensor:
+Le runtime verifie les dimensions quand elles ne sont pas toutes connues a la compilation.
 
-- parametre Tensor par pointeur vers descripteur ;
-- retour Tensor par pointeur de sortie cache ;
-- les parametres Tensor sont empruntes par la fonction appelee ;
-- les retours Tensor sont possedes par l'appelant ;
-- donnees Tensor allouees par `jkt_tensor_alloc` dans le runtime separe ;
-- chaque allocation Tensor possede un compteur de references runtime cache ;
-- copie par `jkt_tensor_copy`, avec validation runtime de compatibilite ;
-- assignation locale `b = a` par `jkt_tensor_assign`, ce qui partage le buffer de `a` avec compteur de references ;
-- liberation par `jkt_tensor_release` avant les retours, avec decrement du compteur et liberation effective quand il tombe a zero.
-- arena CPU V0: les buffers liberes sont caches et reutilises pour les prochaines allocations Tensor de meme taille.
-- le backend cree une arena par fonction et alloue les buffers Tensor locaux dans cette arena.
-- echec d'allocation Tensor: erreur runtime puis `exit(1)`.
+## 8. SparseTensor CSR et COO
 
-Tu n'as pas besoin d'ecrire `malloc`, `free` ou les appels `jkt_*` dans le code `.jk`: le compilateur les genere.
-
-Les affichages `print(Tensor)` et les kernels `matmul`, `relu`, `softmax` passent aussi par le runtime separe.
-Le runtime expose aussi une petite API de version/diagnostic: `jkt_runtime_version` et `jkt_runtime_diagnostics`.
-Les diagnostics runtime incluent maintenant un resume memoire Tensor avec allocations vivantes, bytes vivants, totaux alloc/free, retains, releases, copies et assignations.
-Ils incluent aussi un resume `tensor_arena` avec blocs caches, bytes caches, allocations systeme et reutilisations.
-Pour ce jalon, declare les Tensor possedes avant les `if`, `while` et `for`. Les declarations Tensor directement dans une branche ou un corps de boucle sont rejetees par l'analyse statique de lifetime V0.
-
-## 17. SparseTensor
-
-Le type `SparseTensor` existe, mais il est encore dense-backed.
-
-Exemple:
+Jkatems supporte maintenant des formats sparse reels, avec fallback dense-backed pour le debug.
 
 ```jk
 fun main() -> Int32 {
-    sparse: SparseTensor<Int32, shape=[2, 2], pattern="coo"> = sparse_tensor(1, 0, 0, 2)
-    dense: Tensor<Int32, shape=[2, 2]> = tensor(3, 4, 5, 6)
-    product: Tensor<Int32, shape=[2, 2]> = matmul(sparse, dense)
+    values: SparseTensor<Int32, shape=[2, 2], pattern="coo"> =
+        sparse_coo(1, 0, 0, 2)
 
-    print(sparse)
+    dense: Tensor<Int32, shape=[2, 2]> = tensor(3, 4, 5, 6)
+    product: Tensor<Int32, shape=[2, 2]> = matmul(values, dense)
+
     print(product)
     return 0
 }
 ```
 
-Ce qu'il faut retenir:
+Le runtime sait representer COO/CSR, convertir dense/sparse, appliquer `relu` sur du sparse, faire du `matmul` sparse/dense ou sparse/sparse et imprimer les informations de stockage.
 
-- le pattern `"coo"` est conserve ;
-- l'affichage indique `SparseTensor` ;
-- les donnees ne sont pas encore stockees dans un vrai format COO/CSR compact.
+## 9. Modeles, classes et objets heap
 
-## 18. Ecrire un model
-
-Un `model` regroupe des poids et des fonctions.
-
-```jk
-model Tiny {
-    weights: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
-
-    fun forward(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
-        return matmul(x, weights)
-    }
-}
-
-fun main() -> Int32 {
-    input: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
-    output: Tensor<Int32, shape=[1, 2]> = Tiny.forward(input)
-
-    print(output)
-    return 0
-}
-```
-
-Sortie:
-
-```text
-Tensor<Int32, shape=[1, 2]>
-23
-34
-```
-
-Ce que fait le compilateur actuellement:
-
-- il transforme `Tiny.forward` en fonction statique ;
-- il place `weights` comme variable locale capturee dans la fonction ;
-- il ne cree pas encore d'instance persistante de `Tiny`.
-
-## 19. Ecrire une class
-
-Une classe simple peut contenir des champs et des methodes.
+`model` et `class` produisent des instances runtime sur le heap. Les champs Tensor sont stockes de maniere heap-safe et liberes par le destructeur genere.
 
 ```jk
 class Linear () {
     weights: Tensor<Int32, shape=[2, 2]> = tensor(2, 0, 0, 3)
 
     fun apply(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
-        return matmul(x, weights)
+        return matmul(x, self.weights)
     }
 }
 
 fun main() -> Int32 {
+    layer: Linear = Linear()
     input: Tensor<Int32, shape=[1, 2]> = tensor(4, 5)
-    output: Tensor<Int32, shape=[1, 2]> = Linear.apply(input)
+    output: Tensor<Int32, shape=[1, 2]> = layer.apply(input)
 
     print(output)
     return 0
 }
 ```
 
-Sortie:
+Le langage supporte `self`, les constructeurs, l'heritage, les overrides compatibles, l'appel parent et le dispatch dynamique via vtables runtime.
 
-```text
-Tensor<Int32, shape=[1, 2]>
-8
-15
+## 10. Poids persistants
+
+Les poids peuvent etre sauvegardes dans un fichier `.jkm` puis recharges.
+
+```jk
+model Linear {
+    weights: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+
+    fun apply(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
+        return matmul(x, self.weights)
+    }
+}
+
+fun main() -> Int32 {
+    layer: Linear = Linear()
+    input: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
+
+    save_model(layer, "target/jkatems/linear_weights.jkm")
+    loaded: Linear = load_model("target/jkatems/linear_weights.jkm")
+
+    print(loaded.apply(input))
+    return 0
+}
 ```
 
-Limite importante:
+Le format `.jkm` V0 stocke dtype, shape, strides, type de stockage sparse, pattern sparse, indices, indptr et valeurs. Le runtime garde un cache pour eviter de relire le meme fichier inutilement.
 
-- `Linear.apply` est une methode statique V0 ;
-- pas encore de constructeur ;
-- pas encore de `self` ;
-- pas encore d'objet instancie.
+## 11. Memoire runtime
 
-## 20. Lire les erreurs
+Le runtime separe gere:
 
-Le compilateur a trois grandes phases visibles:
+- allocation et liberation Tensor ;
+- reference counting Tensor ;
+- assignation Tensor refcountee ;
+- arena CPU pour reutiliser des buffers ;
+- objets heap avec retain/release ;
+- destructeurs generes pour les champs Tensor et Object ;
+- erreurs runtime pour allocation, lecture invalide et shapes incompatibles.
+
+Le code `.jk` ne manipule pas directement `malloc` ou `free`. Le compilateur genere les appels runtime necessaires.
+
+## 12. Optimisations IR
+
+Le compilateur applique des passes avant LLVM:
+
+- constant folding ;
+- dead code elimination simple ;
+- copy elimination ;
+- inlining simple ;
+- reutilisation de buffers ;
+- fusion IA conditionnelle.
+
+Les modes disponibles sont:
 
 ```bash
-cargo run -- tokens fichier.jk
-cargo run -- ast fichier.jk
-cargo run -- check fichier.jk
+--opt=none
+--opt=safe
+--opt=ai
+--opt=aggressive
 ```
 
-Utilise:
+`safe` et `ai` refusent une optimisation si elle ne reduit pas les signaux importants: noeuds IR, allocations ou temporaires Tensor. Les passes IA ne sont pas appliquees aux benchmarks classiques.
 
-- `tokens` si tu soupconnes un probleme lexical ;
-- `ast` si la syntaxe ne se parse pas ;
-- `check` pour les erreurs semantiques ;
-- `llvm-ir` pour inspecter l'IR LLVM produit ;
-- `build` pour produire l'executable.
+Pour demander explicitement une fusion dans une fonction:
 
-## 21. Utiliser le manifeste
+```jk
+@fuse
+fun main() -> Int32 {
+    x: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
+    w: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+    out: Tensor<Int32, shape=[1, 2]> = relu(matmul(x, w))
+    print(out)
+    return 0
+}
+```
 
-Le fichier `jkatems.toml` sert au package manager V0.
+Le motif `relu(matmul(x, w))` peut etre baisse vers un kernel unique.
 
-Exemple:
+## 13. Benchmark et compare
+
+`compare` sert a mesurer Jkatems seul, ou Jkatems face a C/Rust.
+
+```bash
+cargo run -- compare classic 30
+cargo run -- compare numeric 30
+cargo run -- compare ai 30
+cargo run -- compare ai-opt 30 --opt=ai
+cargo run -- compare ai-size 1 --size=medium --opt=ai
+cargo run -- compare numeric c 30
+cargo run -- compare ai rust 30
+cargo run -- compare examples/llvm_ir_optimization_v0.jk
+cargo run -- compare --help
+```
+
+Suites disponibles:
+
+- `classic`: tri, recherche, boucles, recursion, allocations ;
+- `numeric`: somme de vecteur, dot product, matmul, relu, softmax ;
+- `ai`: regression lineaire, perceptron, MLP simple, inference avec poids sauvegardes ;
+- `ai-opt`: charges IA construites pour mesurer la fusion et la reutilisation ;
+- `ai-size`: tailles `small=64x64`, `medium=256x256`, `large=512x512`, `xlarge=1024x1024`.
+
+Le mode optimisation compare Jkatems sans optimisation contre Jkatems optimise avec des colonnes comme `no_opt_ms`, `opt_ms`, `gain_time%`, `no_opt_rss`, `opt_rss`, `gain_mem%`, `allocs_before`, `allocs_after`, `temporary_tensors_before`, `temporary_tensors_after`, `ir_nodes_before`, `ir_nodes_after` et `fusion_count`.
+
+## 14. Package manager
+
+Un package utilise `jkatems.toml`.
 
 ```toml
 [package]
@@ -546,100 +332,73 @@ backend = "llvm-ir"
 
 [dependencies]
 ai_core = "../ai_core"
+tensor_ops = "1.2.3"
 ```
 
-Validation:
+Commandes:
 
 ```bash
 cargo run -- package check jkatems.toml
+cargo run -- package add tensor_ops 1.2.3 jkatems.toml
+cargo run -- package add ai_core ../ai_core jkatems.toml
+cargo run -- package build jkatems.toml
+cargo run -- package publish jkatems.toml
 ```
 
-Aujourd'hui, seules les dependances locales sont supportees.
+Le package manager local resout les dependances par chemin ou version, ecrit `jkatems.lock`, remplit `.jkatems/cache` et publie dans `.jkatems/registry/<nom>/<version>`.
 
-## 22. Parcours conseille
+## 15. LSP et VS Code
 
-Pour apprendre dans le bon ordre:
-
-1. Lis et compile `examples/llvm_scalar_v0.jk`.
-2. Passe a `examples/llvm_if_v0.jk`.
-3. Teste `examples/llvm_while_v0.jk`.
-4. Teste `examples/llvm_for_v0.jk`.
-5. Teste `examples/llvm_break_continue_v0.jk`.
-6. Teste `examples/llvm_read_v0.jk`.
-7. Teste `examples/llvm_print_string_tensor_v0.jk`.
-8. Teste `examples/llvm_tensor_abi_v0.jk`.
-9. Teste `examples/llvm_tensor_kernels_v0.jk`.
-10. Teste `examples/llvm_sparse_tensor_v0.jk`.
-11. Teste `examples/llvm_model_forward_v0.jk`.
-12. Teste `examples/llvm_class_method_v0.jk`.
-
-Commande type:
+Le serveur LSP se lance avec:
 
 ```bash
-cargo run -- build examples/llvm_tensor_kernels_v0.jk
-target/jkatems/llvm_tensor_kernels_v0
+cargo run -- lsp
 ```
 
-## 23. Projet pratique final
-
-Voici un petit programme qui utilise le coeur IA actuel:
-
-```jk
-module examples.practice
-
-model Tiny {
-    weights: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
-
-    fun forward(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
-        product: Tensor<Int32, shape=[1, 2]> = matmul(x, weights)
-        return relu(product)
-    }
-}
-
-fun main() -> Int32 {
-    input: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
-    output: Tensor<Int32, shape=[1, 2]> = Tiny.forward(input)
-
-    print("resultat")
-    print(output)
-    return 0
-}
-```
-
-Ce programme montre:
-
-- un `model` ;
-- un Tensor d'entree ;
-- un `matmul` ;
-- un `relu` ;
-- un retour Tensor ;
-- un affichage final.
-
-## 24. Ce qu'il ne faut pas encore utiliser comme si c'etait fini
-
-Ces sujets sont dans la direction du langage, mais pas encore complets:
-
-- GPU ;
-- LSP ;
-- vrai runtime IA ;
-- systeme complet d'erreurs runtime au-dela de lecture/allocation ;
-- chargement de modele depuis fichier ;
-- sauvegarde de modele ;
-- inference avec poids persistants ;
-- classes avec instances ;
-- `self` ;
-- constructeurs ;
-- heritage execute ;
-- SparseTensor CSR/COO reel ;
-- shapes dynamiques ;
-- package manager avec registre distant.
-
-## 25. Resume
-
-Jkatems est deja capable d'executer un noyau IA CPU simple:
+Il expose diagnostics, symboles, go-to-definition, hover et completion. L'extension VS Code V0 se trouve dans:
 
 ```text
-read -> Tensor -> matmul -> relu/softmax -> print
+editors/vscode-jkatems
 ```
 
-Il sait aussi lire des valeurs utilisateur, passer des Tensor entre fonctions et abaisser des `model`/`class` simples en fonctions statiques. La prochaine grande etape sera de rendre le runtime IA plus mature: memoire avancee, modeles persistants, sparse reel, optimisations, puis GPU.
+Elle associe les fichiers `.jk` et `.jkatems`, puis demarre `jkatems lsp`.
+
+## 16. Parcours conseille
+
+Compile ces exemples dans l'ordre:
+
+```bash
+cargo run -- build examples/llvm_scalar_v0.jk
+cargo run -- build examples/llvm_if_v0.jk
+cargo run -- build examples/llvm_while_v0.jk
+cargo run -- build examples/llvm_for_v0.jk
+cargo run -- build examples/llvm_break_continue_v0.jk
+cargo run -- build examples/llvm_read_v0.jk
+cargo run -- build examples/llvm_print_string_tensor_v0.jk
+cargo run -- build examples/llvm_tensor_kernels_v0.jk
+cargo run -- build examples/llvm_sparse_real_csr_coo_v0.jk
+cargo run -- build examples/llvm_model_class_instance_v0.jk
+cargo run -- build examples/llvm_model_persistence_v0.jk
+cargo run -- build examples/llvm_kernel_fusion_fuse_v0.jk
+```
+
+## 17. Fonctions a venir
+
+Ce qui reste a faire pour passer d'une base solide a un langage plus mature:
+
+- registry distante pour le package manager ;
+- contraintes semver avancees, checksums, signatures et authentification ;
+- workspaces multi-packages ;
+- backend GPU ;
+- fusion de kernels plus globale: chaines MLP, matmul + relu + softmax, elimination de copies inter-fonctions ;
+- optimisations IR interprocedurales plus agressives ;
+- gestion d'erreurs runtime plus riche et recuperable ;
+- sauvegarde `.jkm` complete des graphes objets imbriques ;
+- shapes dynamiques encore plus generales dans les champs persistants et les modeles ;
+- standard library stable ;
+- installation publiee de l'extension VS Code ;
+- documentation de reference exhaustive de la grammaire.
+
+## 18. Resume
+
+Aujourd'hui, Jkatems sait compiler des programmes `.jk` vers des executables natifs, manipuler des Tensors CPU, executer des noyaux IA simples, utiliser des classes/modeles avec instances heap, sauvegarder des poids, mesurer ses optimisations et fournir un debut d'outillage IDE. Le langage n'est pas encore un ecosysteme complet, mais le coeur compile/runtime/IA existe et peut deja etre teste de bout en bout.

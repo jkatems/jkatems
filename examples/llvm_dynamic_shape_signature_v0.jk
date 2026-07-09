@@ -1,0 +1,13 @@
+module examples.llvm_dynamic_shape_signature_v0
+
+fun echo(batch: Int64, x: Tensor<Int32, shape=[batch, 2]>) -> Tensor<Int32, shape=[batch, 2]> {
+    return x
+}
+
+fun main() -> Int32 {
+    n: Int64 = 2
+    values: Tensor<Int32, shape=[n, 2]> = tensor(1, 2, 3, 4)
+    copied: Tensor<Int32, shape=[n, 2]> = echo(n, values)
+    print(copied)
+    return 0
+}

@@ -1,0 +1,8 @@
+@fuse
+fun main() -> Int32 {
+    x: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
+    w: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+    out: Tensor<Int32, shape=[1, 2]> = relu(matmul(x, w))
+    print(out)
+    return 0
+}

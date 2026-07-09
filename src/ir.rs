@@ -6,16 +6,52 @@ use crate::diagnostic::{Diagnostic, DiagnosticBag, Span};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IrModule {
+    pub objects: Vec<IrObjectType>,
     pub functions: Vec<IrFunction>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IrObjectType {
+    pub name: String,
+    pub fields: Vec<IrObjectField>,
+    pub methods: Vec<IrObjectMethod>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IrObjectField {
+    pub name: String,
+    pub info: IrValueInfo,
+    pub initializer: IrExpr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IrObjectMethod {
+    pub name: String,
+    pub function: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IrFunction {
     pub name: String,
+    pub annotations: Vec<IrAnnotation>,
     pub params: Vec<IrParam>,
     pub return_type: IrType,
     pub return_tensor: Option<TensorInfo>,
+    pub return_object: Option<String>,
     pub body: Vec<IrStmt>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrAnnotation {
+    pub name: String,
+}
+
+impl IrFunction {
+    pub fn has_annotation(&self, name: &str) -> bool {
+        self.annotations
+            .iter()
+            .any(|annotation| annotation.name == name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +59,7 @@ pub struct IrParam {
     pub name: String,
     pub ty: IrType,
     pub tensor: Option<TensorInfo>,
+    pub object: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +73,11 @@ pub enum IrStmt {
         name: String,
         ty: IrType,
         tensor: Option<TensorInfo>,
+        value: IrExpr,
+    },
+    FieldAssign {
+        object: IrExpr,
+        field: String,
         value: IrExpr,
     },
     Expr(IrExpr),
@@ -63,6 +105,7 @@ pub enum IrStmt {
 pub struct IrExpr {
     pub ty: IrType,
     pub tensor: Option<TensorInfo>,
+    pub object: Option<String>,
     pub kind: IrExprKind,
 }
 
@@ -75,11 +118,36 @@ pub enum IrExprKind {
     Variable(String),
     TensorLiteral {
         info: TensorInfo,
+        constructor: TensorConstructor,
         values: Vec<IrExpr>,
     },
     TensorOp {
         op: IrTensorOp,
         args: Vec<IrExpr>,
+    },
+    ObjectConstruct {
+        object: String,
+        fields: Vec<(String, IrExpr)>,
+        init: Option<String>,
+        init_args: Vec<IrExpr>,
+    },
+    DynamicCall {
+        method: String,
+        slot: usize,
+        args: Vec<IrExpr>,
+    },
+    LoadModel {
+        object: String,
+        fields: Vec<(String, IrExpr)>,
+        path: Box<IrExpr>,
+    },
+    SaveModel {
+        object: Box<IrExpr>,
+        path: Box<IrExpr>,
+    },
+    ObjectField {
+        object: Box<IrExpr>,
+        field: String,
     },
     Unary {
         op: IrUnaryOp,
@@ -128,8 +196,21 @@ pub enum IrBinaryOp {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IrTensorOp {
     Matmul,
+    MatmulRelu,
+    MatmulReluSoftmax,
     Relu,
     Softmax,
+    ToSparseCoo,
+    ToSparseCsr,
+    ToDense,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TensorConstructor {
+    Dense,
+    SparseDebug,
+    SparseCoo,
+    SparseCsr,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -138,6 +219,7 @@ pub enum IrType {
     Bool,
     String,
     Tensor,
+    Object,
     Int8,
     Int16,
     Int32,
@@ -153,13 +235,40 @@ pub enum IrType {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TensorInfo {
     pub element: TensorElement,
-    pub shape: Vec<usize>,
+    pub shape: Vec<TensorShapeDim>,
     pub storage: TensorStorage,
 }
 
 impl TensorInfo {
-    pub fn element_count(&self) -> usize {
-        self.shape.iter().product()
+    pub fn static_element_count(&self) -> Option<usize> {
+        self.shape
+            .iter()
+            .map(TensorShapeDim::static_value)
+            .try_fold(1usize, |acc, value| value.map(|value| acc * value))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TensorShapeDim {
+    Static(usize),
+    Dynamic(String),
+}
+
+impl TensorShapeDim {
+    pub fn static_value(&self) -> Option<usize> {
+        match self {
+            Self::Static(value) => Some(*value),
+            Self::Dynamic(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for TensorShapeDim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Static(value) => write!(f, "{value}"),
+            Self::Dynamic(name) => f.write_str(name),
+        }
     }
 }
 
@@ -253,6 +362,7 @@ impl IrType {
         match self {
             Self::Void => "",
             Self::String | Self::Tensor => "null",
+            Self::Object => "null",
             Self::Bool => "0",
             Self::Float32 | Self::Float64 => "0.0",
             _ => "0",
@@ -267,6 +377,7 @@ impl fmt::Display for IrType {
             Self::Bool => "Bool",
             Self::String => "String",
             Self::Tensor => "Tensor",
+            Self::Object => "Object",
             Self::Int8 => "Int8",
             Self::Int16 => "Int16",
             Self::Int32 => "Int32",
@@ -291,12 +402,15 @@ pub fn lower_to_ir(program: &Program) -> Result<IrModule, Vec<Diagnostic>> {
 struct Lowerer {
     diagnostics: DiagnosticBag,
     signatures: HashMap<String, FunctionSignature>,
+    objects: HashMap<String, IrObjectType>,
+    class_parents: HashMap<String, String>,
     loop_depth: usize,
     tensor_lifetime_scope_depth: usize,
 }
 
 impl Lowerer {
     fn lower(&mut self, program: &Program) -> Result<IrModule, Vec<Diagnostic>> {
+        self.collect_object_types(program);
         self.collect_signatures(program);
 
         let mut functions = Vec::new();
@@ -343,7 +457,98 @@ impl Lowerer {
         if self.diagnostics.has_errors() {
             Err(std::mem::take(&mut self.diagnostics).into_vec())
         } else {
-            Ok(IrModule { functions })
+            Ok(IrModule {
+                objects: self.objects.values().cloned().collect(),
+                functions,
+            })
+        }
+    }
+
+    fn collect_object_types(&mut self, program: &Program) {
+        for item in &program.items {
+            match item {
+                Item::Declaration(Declaration::Model(model)) => {
+                    let fields = model
+                        .members
+                        .iter()
+                        .filter_map(|member| {
+                            let ModelMember::Var(field) = member else {
+                                return None;
+                            };
+                            self.object_field_from_var(field)
+                        })
+                        .collect::<Vec<_>>();
+                    self.objects.insert(
+                        model.name.clone(),
+                        IrObjectType {
+                            name: model.name.clone(),
+                            fields,
+                            methods: model
+                                .members
+                                .iter()
+                                .filter_map(|member| {
+                                    let ModelMember::Function(function) = member else {
+                                        return None;
+                                    };
+                                    Some(IrObjectMethod {
+                                        name: function.name.clone(),
+                                        function: format!("{}.{}", model.name, function.name),
+                                    })
+                                })
+                                .collect(),
+                        },
+                    );
+                }
+                Item::Declaration(Declaration::Class(class)) => {
+                    if let Some(parent) = &class.parent {
+                        self.class_parents
+                            .insert(class.name.clone(), parent.clone());
+                    }
+                    let mut fields = class
+                        .parent
+                        .as_ref()
+                        .and_then(|parent| self.objects.get(parent).cloned())
+                        .map(|object| object.fields)
+                        .unwrap_or_default();
+                    let mut methods = class
+                        .parent
+                        .as_ref()
+                        .and_then(|parent| self.objects.get(parent).cloned())
+                        .map(|object| object.methods)
+                        .unwrap_or_default();
+                    fields.extend(class.members.iter().filter_map(|member| match member {
+                        ClassMember::Const(constant) => self.object_field_from_const(constant),
+                        ClassMember::Var(field) => self.object_field_from_var(field),
+                        ClassMember::Function(_) => None,
+                    }));
+                    for member in &class.members {
+                        let ClassMember::Function(function) = member else {
+                            continue;
+                        };
+                        let function_name = format!("{}.{}", class.name, function.name);
+                        if let Some(existing) = methods
+                            .iter_mut()
+                            .find(|method| method.name == function.name)
+                        {
+                            existing.function = function_name;
+                        } else {
+                            methods.push(IrObjectMethod {
+                                name: function.name.clone(),
+                                function: function_name,
+                            });
+                        }
+                    }
+                    self.objects.insert(
+                        class.name.clone(),
+                        IrObjectType {
+                            name: class.name.clone(),
+                            fields,
+                            methods,
+                        },
+                    );
+                }
+                _ => {}
+            }
         }
     }
 
@@ -356,25 +561,79 @@ impl Lowerer {
                 Item::Declaration(Declaration::Model(model)) => {
                     for member in &model.members {
                         if let ModelMember::Function(function) = member {
-                            self.collect_function_signature(
-                                format!("{}.{}", model.name, function.name),
-                                function,
-                            );
+                            self.collect_method_signature(&model.name, function);
                         }
                     }
                 }
                 Item::Declaration(Declaration::Class(class)) => {
                     for member in &class.members {
                         if let ClassMember::Function(function) = member {
-                            self.collect_function_signature(
-                                format!("{}.{}", class.name, function.name),
-                                function,
-                            );
+                            self.collect_method_signature(&class.name, function);
                         }
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn collect_method_signature(&mut self, owner: &str, function: &FunctionDecl) {
+        let Some(return_info) = self.value_info_from_type(&function.return_type) else {
+            return;
+        };
+
+        let mut params = vec![IrValueInfo::object(owner.to_string())];
+        for param in &function.params {
+            let Some(info) = self.value_info_from_type(&param.ty) else {
+                continue;
+            };
+            params.push(info);
+        }
+
+        self.signatures.insert(
+            format!("{owner}.{}", function.name),
+            FunctionSignature {
+                params,
+                return_type: return_info.ty,
+                return_tensor: return_info.tensor,
+                return_object: return_info.object,
+                span: function.span,
+            },
+        );
+    }
+
+    fn object_field_from_var(&mut self, field: &VarDecl) -> Option<IrObjectField> {
+        let info = self.value_info_from_type(&field.ty)?;
+        let initializer = field.initializer.as_ref()?;
+        let value = self.lower_object_field_initializer(initializer, &info, field.span)?;
+        Some(IrObjectField {
+            name: field.name.clone(),
+            info,
+            initializer: value,
+        })
+    }
+
+    fn object_field_from_const(&mut self, constant: &ConstDecl) -> Option<IrObjectField> {
+        let info = self.value_info_from_type(&constant.ty)?;
+        let value = self.lower_object_field_initializer(&constant.value, &info, constant.span)?;
+        Some(IrObjectField {
+            name: constant.name.clone(),
+            info,
+            initializer: value,
+        })
+    }
+
+    fn lower_object_field_initializer(
+        &mut self,
+        initializer: &Expr,
+        info: &IrValueInfo,
+        span: Span,
+    ) -> Option<IrExpr> {
+        let scope = Scope::default();
+        if info.ty == IrType::Tensor {
+            self.lower_tensor_value(initializer, info.tensor.as_ref()?, &scope, span)
+        } else {
+            self.lower_expr(initializer, &scope, Some(info.ty))
         }
     }
 
@@ -397,20 +656,21 @@ impl Lowerer {
                 params,
                 return_type: return_info.ty,
                 return_tensor: return_info.tensor,
+                return_object: return_info.object,
                 span: function.span,
             },
         );
     }
 
     fn lower_function(&mut self, function: &FunctionDecl) -> Option<IrFunction> {
-        self.lower_function_with_captures(function.name.clone(), function, &[])
+        self.lower_function_with_self(function.name.clone(), function, None)
     }
 
-    fn lower_function_with_captures(
+    fn lower_function_with_self(
         &mut self,
         emitted_name: String,
         function: &FunctionDecl,
-        captures: &[CapturedDecl],
+        self_object: Option<&str>,
     ) -> Option<IrFunction> {
         let return_info = self.value_info_from_type(&function.return_type)?;
         let return_type = return_info.ty;
@@ -418,24 +678,22 @@ impl Lowerer {
         let mut params = Vec::new();
         let mut body = Vec::new();
 
-        for capture in captures {
-            let info = self.value_info_from_type(&capture.ty)?;
-            let ty = info.ty;
-            let Some(initializer) = &capture.initializer else {
-                continue;
-            };
-            let value = if ty == IrType::Tensor {
-                let tensor = info.tensor.as_ref()?;
-                self.lower_tensor_value(initializer, tensor, &scope, capture.span)?
-            } else {
-                self.lower_expr(initializer, &scope, Some(ty))?
-            };
-            scope.define(capture.name.clone(), info, capture.span);
-            body.push(IrStmt::Let {
-                name: capture.name.clone(),
-                ty,
-                value,
+        if let Some(object_name) = self_object {
+            let info = IrValueInfo::object(object_name.to_string());
+            scope.define_param("self".to_string(), info.clone(), function.span);
+            params.push(IrParam {
+                name: "self".to_string(),
+                ty: IrType::Object,
+                tensor: None,
+                object: info.object,
             });
+            if let Some(parent) = self.class_parents.get(object_name).cloned() {
+                scope.define_param(
+                    "super".to_string(),
+                    IrValueInfo::object(parent),
+                    function.span,
+                );
+            }
         }
 
         for param in &function.params {
@@ -447,6 +705,7 @@ impl Lowerer {
                 name: param.name.clone(),
                 ty: info.ty,
                 tensor: info.tensor,
+                object: info.object,
             });
         }
 
@@ -475,35 +734,25 @@ impl Lowerer {
 
         Some(IrFunction {
             name: emitted_name,
+            annotations: lower_annotations(&function.annotations),
             params,
             return_type,
             return_tensor: return_info.tensor,
+            return_object: return_info.object,
             body,
         })
     }
 
     fn lower_model_functions(&mut self, model: &ModelDecl) -> Vec<IrFunction> {
-        let captures = model
-            .members
-            .iter()
-            .filter_map(|member| {
-                if let ModelMember::Var(field) = member {
-                    Some(CapturedDecl::from_var(field))
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
-
         model
             .members
             .iter()
             .filter_map(|member| {
                 if let ModelMember::Function(function) = member {
-                    self.lower_function_with_captures(
+                    self.lower_function_with_self(
                         format!("{}.{}", model.name, function.name),
                         function,
-                        &captures,
+                        Some(&model.name),
                     )
                 } else {
                     None
@@ -513,25 +762,15 @@ impl Lowerer {
     }
 
     fn lower_class_functions(&mut self, class: &ClassDecl) -> Vec<IrFunction> {
-        let captures = class
-            .members
-            .iter()
-            .filter_map(|member| match member {
-                ClassMember::Const(constant) => Some(CapturedDecl::from_const(constant)),
-                ClassMember::Var(field) => Some(CapturedDecl::from_var(field)),
-                ClassMember::Function(_) => None,
-            })
-            .collect::<Vec<_>>();
-
         class
             .members
             .iter()
             .filter_map(|member| {
                 if let ClassMember::Function(function) = member {
-                    self.lower_function_with_captures(
+                    self.lower_function_with_self(
                         format!("{}.{}", class.name, function.name),
                         function,
-                        &captures,
+                        Some(&class.name),
                     )
                 } else {
                     None
@@ -749,7 +988,7 @@ impl Lowerer {
     }
 
     fn lower_var_decl(&mut self, decl: &VarDecl, scope: &mut Scope) -> Option<IrStmt> {
-        let info = self.value_info_from_type(&decl.ty)?;
+        let mut info = self.value_info_from_type(&decl.ty)?;
         let ty = info.ty;
         if ty == IrType::Tensor && !self.ensure_tensor_lifetime_scope(decl.span) {
             return None;
@@ -767,8 +1006,26 @@ impl Lowerer {
             let tensor = info.tensor.as_ref()?;
             self.lower_tensor_value(initializer, tensor, scope, decl.span)?
         } else {
-            self.lower_expr(initializer, scope, Some(ty))?
+            if ty == IrType::Object
+                && let Some(object) = info.object.clone()
+            {
+                scope.define(
+                    "__jkatems_expected_object".to_string(),
+                    IrValueInfo {
+                        ty: IrType::Object,
+                        tensor: None,
+                        object: Some(object),
+                    },
+                    decl.span,
+                );
+            }
+            let lowered = self.lower_expr(initializer, scope, Some(ty));
+            scope.values.remove("__jkatems_expected_object");
+            lowered?
         };
+        if ty == IrType::Object && value.object.is_some() {
+            info.object = value.object.clone();
+        }
         scope.define(decl.name.clone(), info, decl.span);
         Some(IrStmt::Let {
             name: decl.name.clone(),
@@ -778,6 +1035,41 @@ impl Lowerer {
     }
 
     fn lower_assignment(&mut self, assignment: &Assignment, scope: &mut Scope) -> Option<IrStmt> {
+        if let Some((object_name, field)) = assignment.target.split_once('.') {
+            let object = self.lower_expr(
+                &Expr::Identifier {
+                    name: object_name.to_string(),
+                    span: assignment.span,
+                },
+                scope,
+                Some(IrType::Object),
+            )?;
+            let field_expr = self.lower_member_expr(
+                &Expr::Identifier {
+                    name: object_name.to_string(),
+                    span: assignment.span,
+                },
+                field,
+                assignment.span,
+                scope,
+            )?;
+            let value = if field_expr.ty == IrType::Tensor {
+                self.lower_tensor_value(
+                    &assignment.value,
+                    field_expr.tensor.as_ref()?,
+                    scope,
+                    assignment.span,
+                )?
+            } else {
+                self.lower_expr(&assignment.value, scope, Some(field_expr.ty))?
+            };
+            return Some(IrStmt::FieldAssign {
+                object,
+                field: field.to_string(),
+                value,
+            });
+        }
+
         let Some(entry) = scope.lookup_entry(&assignment.target) else {
             self.diagnostics.error(
                 Some(assignment.span),
@@ -862,6 +1154,7 @@ impl Lowerer {
                 Some(IrExpr {
                     ty: info.ty,
                     tensor: info.tensor,
+                    object: info.object,
                     kind: IrExprKind::Variable(name.clone()),
                 })
             }
@@ -886,6 +1179,7 @@ impl Lowerer {
                 Some(IrExpr {
                     ty: expr.ty,
                     tensor: None,
+                    object: None,
                     kind: IrExprKind::Unary {
                         op,
                         expr: Box::new(expr),
@@ -904,15 +1198,56 @@ impl Lowerer {
                 args,
                 span,
             } => self.lower_call_expr(callee, type_args, args, *span, scope, expected),
-            Expr::Member { span, .. } => {
-                self.unsupported(
-                    *span,
-                    "acces membre non supporte par LLVM IR V0",
-                    "les classes ne sont pas encore abaissees en LLVM",
-                );
-                None
-            }
+            Expr::Member {
+                object,
+                field,
+                span,
+            } => self.lower_member_expr(object, field, *span, scope),
         }
+    }
+
+    fn lower_member_expr(
+        &mut self,
+        object: &Expr,
+        field: &str,
+        span: Span,
+        scope: &Scope,
+    ) -> Option<IrExpr> {
+        let object_expr = self.lower_expr(object, scope, Some(IrType::Object))?;
+        let Some(object_name) = object_expr.object.as_ref() else {
+            self.unsupported(
+                span,
+                "acces membre exige une instance model/class",
+                "utilise self.champ ou instance.champ",
+            );
+            return None;
+        };
+        let Some(object_ty) = self.objects.get(object_name) else {
+            self.unsupported(span, format!("type objet `{object_name}` inconnu"), "");
+            return None;
+        };
+        let Some(field_info) = object_ty
+            .fields
+            .iter()
+            .find(|candidate| candidate.name == field)
+            .map(|field| field.info.clone())
+        else {
+            self.unsupported(
+                span,
+                format!("champ `{field}` absent de `{object_name}`"),
+                "verifie la declaration du model/class",
+            );
+            return None;
+        };
+        Some(IrExpr {
+            ty: field_info.ty,
+            tensor: field_info.tensor,
+            object: field_info.object,
+            kind: IrExprKind::ObjectField {
+                object: Box::new(object_expr),
+                field: field.to_string(),
+            },
+        })
     }
 
     fn lower_literal(&mut self, literal: &Literal, expected: Option<IrType>) -> Option<IrExpr> {
@@ -930,6 +1265,7 @@ impl Lowerer {
                 Some(IrExpr {
                     ty,
                     tensor: None,
+                    object: None,
                     kind: IrExprKind::Integer(*value),
                 })
             }
@@ -946,12 +1282,14 @@ impl Lowerer {
                 Some(IrExpr {
                     ty,
                     tensor: None,
+                    object: None,
                     kind: IrExprKind::Float(*value),
                 })
             }
             Literal::Bool { value, .. } => Some(IrExpr {
                 ty: IrType::Bool,
                 tensor: None,
+                object: None,
                 kind: IrExprKind::Bool(*value),
             }),
             Literal::String { value, span } => {
@@ -968,6 +1306,7 @@ impl Lowerer {
                 Some(IrExpr {
                     ty: IrType::String,
                     tensor: None,
+                    object: None,
                     kind: IrExprKind::String(value.clone()),
                 })
             }
@@ -1062,6 +1401,7 @@ impl Lowerer {
         Some(IrExpr {
             ty: result_type,
             tensor: None,
+            object: None,
             kind: IrExprKind::Binary {
                 op,
                 left: Box::new(left),
@@ -1088,8 +1428,13 @@ impl Lowerer {
             return None;
         }
 
-        let (name, is_member_call) = match callee {
-            Expr::Identifier { name, .. } => (name.clone(), false),
+        let (name, is_member_call, receiver) = match callee {
+            Expr::Identifier { name, .. } => {
+                if self.objects.contains_key(name) {
+                    return self.lower_object_constructor(name, args, span, scope);
+                }
+                (name.clone(), false, None)
+            }
             Expr::Member { object, field, .. } => {
                 let Expr::Identifier { name: owner, .. } = object.as_ref() else {
                     self.unsupported(
@@ -1099,7 +1444,88 @@ impl Lowerer {
                     );
                     return None;
                 };
-                (format!("{owner}.{field}"), true)
+                if owner == "super" {
+                    let Some(info) = scope.lookup("super") else {
+                        self.unsupported(
+                            span,
+                            "super utilise en dehors d'une classe enfant",
+                            "utilise super.methode(...) uniquement dans une methode avec parent",
+                        );
+                        return None;
+                    };
+                    let parent_name = info.object.as_ref()?;
+                    let Some(method_name) = self.resolve_method_name(parent_name, field) else {
+                        self.unsupported(
+                            span,
+                            format!("methode parente `{field}` absente de `{parent_name}`"),
+                            "verifie la classe parente",
+                        );
+                        return None;
+                    };
+                    (
+                        method_name,
+                        true,
+                        Some(Expr::Identifier {
+                            name: "self".to_string(),
+                            span,
+                        }),
+                    )
+                } else if let Some(info) = scope.lookup(owner)
+                    && info.ty == IrType::Object
+                {
+                    let object_name = info.object.as_ref()?;
+                    let Some(method_name) = self.resolve_method_name(object_name, field) else {
+                        self.unsupported(
+                            span,
+                            format!("methode `{field}` absente de `{object_name}`"),
+                            "verifie la classe concrete ou ses parents",
+                        );
+                        return None;
+                    };
+                    let Some(slot) = self.method_slot(object_name, field) else {
+                        self.unsupported(
+                            span,
+                            format!("slot vtable absent pour `{object_name}.{field}`"),
+                            "verifie la declaration de la classe ou de son parent",
+                        );
+                        return None;
+                    };
+                    return self.lower_dynamic_method_call(
+                        method_name,
+                        slot,
+                        Expr::Identifier {
+                            name: owner.clone(),
+                            span,
+                        },
+                        args,
+                        span,
+                        scope,
+                    );
+                } else if self.objects.contains_key(owner) {
+                    let Some(method_name) = self.resolve_method_name(owner, field) else {
+                        self.unsupported(
+                            span,
+                            format!("methode `{field}` absente de `{owner}`"),
+                            "verifie la classe ou ses parents",
+                        );
+                        return None;
+                    };
+                    (
+                        method_name,
+                        true,
+                        Some(Expr::Call {
+                            callee: Box::new(Expr::Identifier {
+                                name: owner.clone(),
+                                span,
+                            }),
+                            type_args: Vec::new(),
+                            args: Vec::new(),
+                            span,
+                        }),
+                    )
+                } else {
+                    (format!("{owner}.{field}"), true, None)
+                }
             }
             _ => {
                 self.unsupported(
@@ -1119,11 +1545,29 @@ impl Lowerer {
             return self.lower_read_call(&name, args, span, scope, expected);
         }
 
-        if !is_member_call && matches!(name.as_str(), "matmul" | "relu" | "softmax") {
+        if !is_member_call
+            && matches!(
+                name.as_str(),
+                "matmul" | "relu" | "softmax" | "to_sparse_coo" | "to_sparse_csr" | "to_dense"
+            )
+        {
             return self.lower_tensor_builtin(&name, args, span, scope);
         }
 
-        if !is_member_call && matches!(name.as_str(), "tensor" | "sparse_tensor") {
+        if !is_member_call && name == "load_model" {
+            return self.lower_load_model_call(args, span, scope, expected);
+        }
+
+        if !is_member_call && name == "save_model" {
+            return self.lower_save_model_call(args, span, scope);
+        }
+
+        if !is_member_call
+            && matches!(
+                name.as_str(),
+                "tensor" | "sparse_tensor" | "sparse_coo" | "sparse_csr"
+            )
+        {
             self.unsupported(
                 span,
                 format!("{name}(...) exige un contexte Tensor explicite en LLVM IR V0"),
@@ -1141,12 +1585,13 @@ impl Lowerer {
             return None;
         };
 
-        if args.len() != signature.params.len() {
+        let effective_arg_count = args.len() + usize::from(receiver.is_some());
+        if effective_arg_count != signature.params.len() {
             self.diagnostics.error(
                 Some(span),
                 format!(
                     "appel `{name}` avec {} argument(s), {} attendu(s)",
-                    args.len(),
+                    effective_arg_count,
                     signature.params.len()
                 ),
                 None,
@@ -1155,7 +1600,12 @@ impl Lowerer {
         }
 
         let mut lowered_args = Vec::new();
-        for (arg, expected) in args.iter().zip(signature.params.iter()) {
+        let mut call_args = Vec::new();
+        if let Some(receiver) = receiver {
+            call_args.push(receiver);
+        }
+        call_args.extend(args.iter().cloned());
+        for (arg, expected) in call_args.iter().zip(signature.params.iter()) {
             let lowered = self.lower_expr(arg, scope, Some(expected.ty))?;
             if expected.ty == IrType::Tensor {
                 if lowered.ty != IrType::Tensor {
@@ -1166,7 +1616,7 @@ impl Lowerer {
                     );
                     return None;
                 }
-                if lowered.tensor != expected.tensor {
+                if !tensor_infos_compatible(expected.tensor.as_ref(), lowered.tensor.as_ref()) {
                     self.diagnostics.error(
                         Some(arg.span()),
                         "argument Tensor incompatible avec la signature appelee",
@@ -1175,17 +1625,299 @@ impl Lowerer {
                     return None;
                 }
             }
+            if expected.ty == IrType::Object
+                && (lowered.ty != IrType::Object
+                    || !self
+                        .object_assignable(lowered.object.as_deref(), expected.object.as_deref()))
+            {
+                self.diagnostics.error(
+                    Some(arg.span()),
+                    "argument self incompatible avec la methode appelee",
+                    Some("utilise une instance du bon model/class"),
+                );
+                return None;
+            }
             lowered_args.push(lowered);
         }
 
         Some(IrExpr {
             ty: signature.return_type,
             tensor: signature.return_tensor,
+            object: signature.return_object,
             kind: IrExprKind::Call {
                 name,
                 args: lowered_args,
             },
         })
+    }
+
+    fn lower_dynamic_method_call(
+        &mut self,
+        signature_name: String,
+        slot: usize,
+        receiver: Expr,
+        args: &[Expr],
+        span: Span,
+        scope: &Scope,
+    ) -> Option<IrExpr> {
+        let Some(signature) = self.signatures.get(&signature_name).cloned() else {
+            self.unsupported(
+                span,
+                format!("methode `{signature_name}` non emise en LLVM IR V0"),
+                "verifie la classe concrete ou ses parents",
+            );
+            return None;
+        };
+        if args.len() + 1 != signature.params.len() {
+            self.diagnostics.error(
+                Some(span),
+                format!(
+                    "appel `{signature_name}` avec {} argument(s), {} attendu(s)",
+                    args.len() + 1,
+                    signature.params.len()
+                ),
+                None,
+            );
+            return None;
+        }
+
+        let mut lowered_args = Vec::new();
+        let mut call_args = vec![receiver];
+        call_args.extend(args.iter().cloned());
+        for (arg, expected) in call_args.iter().zip(signature.params.iter()) {
+            let lowered = self.lower_expr(arg, scope, Some(expected.ty))?;
+            if expected.ty == IrType::Tensor {
+                if lowered.ty != IrType::Tensor {
+                    self.diagnostics.error(
+                        Some(arg.span()),
+                        format!("argument Tensor attendu, recu {}", lowered.ty),
+                        Some("la signature appelee emprunte un Tensor compatible"),
+                    );
+                    return None;
+                }
+                if !tensor_infos_compatible(expected.tensor.as_ref(), lowered.tensor.as_ref()) {
+                    self.diagnostics.error(
+                        Some(arg.span()),
+                        "argument Tensor incompatible avec la signature appelee",
+                        Some("verifie element, shape et storage du parametre Tensor"),
+                    );
+                    return None;
+                }
+            }
+            if expected.ty == IrType::Object && lowered.ty != IrType::Object {
+                self.diagnostics.error(
+                    Some(arg.span()),
+                    "argument self incompatible avec la methode appelee",
+                    Some("utilise une instance du bon model/class"),
+                );
+                return None;
+            }
+            lowered_args.push(lowered);
+        }
+        let method = signature_name
+            .rsplit('.')
+            .next()
+            .unwrap_or(&signature_name)
+            .to_string();
+
+        Some(IrExpr {
+            ty: signature.return_type,
+            tensor: signature.return_tensor,
+            object: signature.return_object,
+            kind: IrExprKind::DynamicCall {
+                method,
+                slot,
+                args: lowered_args,
+            },
+        })
+    }
+
+    fn lower_object_constructor(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        scope: &Scope,
+    ) -> Option<IrExpr> {
+        let object = self.objects.get(name).cloned()?;
+        let init_name = self.resolve_method_name(name, "init");
+        let mut init_args = Vec::new();
+        if let Some(init_function) = init_name.as_ref() {
+            let signature = self.signatures.get(init_function).cloned()?;
+            if args.len() + 1 != signature.params.len() {
+                self.diagnostics.error(
+                    Some(span),
+                    format!(
+                        "constructeur `{name}` avec {} argument(s), {} attendu(s)",
+                        args.len(),
+                        signature.params.len().saturating_sub(1)
+                    ),
+                    Some("la signature vient de fun init(...) -> Void"),
+                );
+                return None;
+            }
+            for (arg, expected) in args.iter().zip(signature.params.iter().skip(1)) {
+                init_args.push(self.lower_expr(arg, scope, Some(expected.ty))?);
+            }
+        } else if !args.is_empty() {
+            self.diagnostics.error(
+                Some(span),
+                format!("`{name}` n'a pas de constructeur init(...)"),
+                Some("ajoute fun init(...) -> Void ou appelle Type() sans argument"),
+            );
+            return None;
+        }
+        Some(IrExpr {
+            ty: IrType::Object,
+            tensor: None,
+            object: Some(name.to_string()),
+            kind: IrExprKind::ObjectConstruct {
+                object: object.name,
+                fields: object
+                    .fields
+                    .into_iter()
+                    .map(|field| (field.name, field.initializer))
+                    .collect(),
+                init: init_name,
+                init_args,
+            },
+        })
+    }
+
+    fn lower_load_model_call(
+        &mut self,
+        args: &[Expr],
+        span: Span,
+        scope: &Scope,
+        expected: Option<IrType>,
+    ) -> Option<IrExpr> {
+        if args.len() != 1 {
+            self.diagnostics.error(
+                Some(span),
+                format!("load_model attend 1 argument, {} recu(s)", args.len()),
+                Some("exemple: layer: Linear = load_model(\"linear.jkm\")"),
+            );
+            return None;
+        }
+        if expected != Some(IrType::Object) {
+            self.diagnostics.error(
+                Some(span),
+                "load_model exige un contexte model/class explicite",
+                Some("declare la variable cible: layer: Linear = load_model(\"linear.jkm\")"),
+            );
+            return None;
+        }
+
+        let object_name = self.expected_object_name_from_scope_context(scope, span)?;
+        let object = self.objects.get(&object_name).cloned()?;
+        let path = self.lower_expr(&args[0], scope, Some(IrType::String))?;
+        Some(IrExpr {
+            ty: IrType::Object,
+            tensor: None,
+            object: Some(object_name.clone()),
+            kind: IrExprKind::LoadModel {
+                object: object_name,
+                fields: object
+                    .fields
+                    .into_iter()
+                    .map(|field| (field.name, field.initializer))
+                    .collect(),
+                path: Box::new(path),
+            },
+        })
+    }
+
+    fn expected_object_name_from_scope_context(
+        &mut self,
+        scope: &Scope,
+        span: Span,
+    ) -> Option<String> {
+        let Some(name) = scope.lookup("__jkatems_expected_object") else {
+            self.diagnostics.error(
+                Some(span),
+                "type objet attendu absent pour load_model",
+                Some("utilise load_model seulement dans une declaration typee model/class"),
+            );
+            return None;
+        };
+        name.object.clone()
+    }
+
+    fn lower_save_model_call(
+        &mut self,
+        args: &[Expr],
+        span: Span,
+        scope: &Scope,
+    ) -> Option<IrExpr> {
+        if args.len() != 2 {
+            self.diagnostics.error(
+                Some(span),
+                format!("save_model attend 2 arguments, {} recu(s)", args.len()),
+                Some("exemple: save_model(layer, \"linear.jkm\")"),
+            );
+            return None;
+        }
+        let object = self.lower_expr(&args[0], scope, Some(IrType::Object))?;
+        if object.ty != IrType::Object || object.object.is_none() {
+            self.diagnostics.error(
+                Some(args[0].span()),
+                "save_model attend une instance model/class en premier argument",
+                Some("exemple: save_model(layer, \"linear.jkm\")"),
+            );
+            return None;
+        }
+        let path = self.lower_expr(&args[1], scope, Some(IrType::String))?;
+        Some(IrExpr {
+            ty: IrType::Void,
+            tensor: None,
+            object: None,
+            kind: IrExprKind::SaveModel {
+                object: Box::new(object),
+                path: Box::new(path),
+            },
+        })
+    }
+
+    fn resolve_method_name(&self, object: &str, method: &str) -> Option<String> {
+        let mut cursor = Some(object);
+        while let Some(name) = cursor {
+            let candidate = format!("{name}.{method}");
+            if self.signatures.contains_key(&candidate) {
+                return Some(candidate);
+            }
+            cursor = self.class_parents.get(name).map(String::as_str);
+        }
+        None
+    }
+
+    fn method_slot(&self, object: &str, method: &str) -> Option<usize> {
+        self.objects
+            .get(object)?
+            .methods
+            .iter()
+            .position(|candidate| candidate.name == method)
+    }
+
+    fn object_assignable(&self, actual: Option<&str>, expected: Option<&str>) -> bool {
+        let (Some(actual), Some(expected)) = (actual, expected) else {
+            return actual == expected;
+        };
+        actual == expected || self.class_inherits(actual, expected)
+    }
+
+    fn class_inherits(&self, child: &str, parent: &str) -> bool {
+        let mut cursor = child;
+        let mut visited = std::collections::HashSet::new();
+        while let Some(next) = self.class_parents.get(cursor) {
+            if !visited.insert(cursor.to_string()) {
+                return false;
+            }
+            if next == parent {
+                return true;
+            }
+            cursor = next;
+        }
+        false
     }
 
     fn lower_read_call(
@@ -1219,6 +1951,7 @@ impl Lowerer {
         Some(IrExpr {
             ty,
             tensor: None,
+            object: None,
             kind: IrExprKind::Read {
                 prompt: Box::new(prompt),
             },
@@ -1248,6 +1981,7 @@ impl Lowerer {
         Some(IrExpr {
             ty: IrType::Void,
             tensor: None,
+            object: None,
             kind: IrExprKind::Print {
                 value: Box::new(value),
             },
@@ -1265,10 +1999,20 @@ impl Lowerer {
             "matmul" => IrTensorOp::Matmul,
             "relu" => IrTensorOp::Relu,
             "softmax" => IrTensorOp::Softmax,
+            "to_sparse_coo" => IrTensorOp::ToSparseCoo,
+            "to_sparse_csr" => IrTensorOp::ToSparseCsr,
+            "to_dense" => IrTensorOp::ToDense,
             _ => return None,
         };
 
-        let expected_arity = if op == IrTensorOp::Matmul { 2 } else { 1 };
+        let expected_arity = if matches!(
+            op,
+            IrTensorOp::Matmul | IrTensorOp::MatmulRelu | IrTensorOp::MatmulReluSoftmax
+        ) {
+            2
+        } else {
+            1
+        };
         if args.len() != expected_arity {
             self.diagnostics.error(
                 Some(span),
@@ -1296,12 +2040,20 @@ impl Lowerer {
         }
 
         let info = match op {
-            IrTensorOp::Matmul => {
+            IrTensorOp::Matmul | IrTensorOp::MatmulRelu | IrTensorOp::MatmulReluSoftmax => {
                 let left = lowered_args[0].tensor.as_ref()?;
                 let right = lowered_args[1].tensor.as_ref()?;
-                if left.shape.len() != 2
-                    || right.shape.len() != 2
-                    || left.shape[1] != right.shape[0]
+                if left.shape.len() != 2 || right.shape.len() != 2 {
+                    self.unsupported(
+                        span,
+                        "matmul LLVM IR V0 exige deux tenseurs 2D compatibles",
+                        "exemple: [m, k] x [k, n] -> [m, n]",
+                    );
+                    return None;
+                }
+                if let (Some(left_inner), Some(right_inner)) =
+                    (left.shape[1].static_value(), right.shape[0].static_value())
+                    && left_inner != right_inner
                 {
                     self.unsupported(
                         span,
@@ -1320,7 +2072,7 @@ impl Lowerer {
                 }
                 TensorInfo {
                     element: left.element,
-                    shape: vec![left.shape[0], right.shape[1]],
+                    shape: vec![left.shape[0].clone(), right.shape[1].clone()],
                     storage: TensorStorage::Dense,
                 }
             }
@@ -1351,11 +2103,34 @@ impl Lowerer {
                     storage: input.storage.clone(),
                 }
             }
+            IrTensorOp::ToSparseCoo | IrTensorOp::ToSparseCsr => {
+                let input = lowered_args[0].tensor.as_ref()?;
+                TensorInfo {
+                    element: input.element,
+                    shape: input.shape.clone(),
+                    storage: TensorStorage::Sparse {
+                        pattern: match op {
+                            IrTensorOp::ToSparseCoo => "coo",
+                            _ => "csr",
+                        }
+                        .to_string(),
+                    },
+                }
+            }
+            IrTensorOp::ToDense => {
+                let input = lowered_args[0].tensor.as_ref()?;
+                TensorInfo {
+                    element: input.element,
+                    shape: input.shape.clone(),
+                    storage: TensorStorage::Dense,
+                }
+            }
         };
 
         Some(IrExpr {
             ty: IrType::Tensor,
             tensor: Some(info),
+            object: None,
             kind: IrExprKind::TensorOp {
                 op,
                 args: lowered_args,
@@ -1368,6 +2143,12 @@ impl Lowerer {
         {
             self.tensor_info_from_type(ty)?;
             return Some(IrType::Tensor);
+        }
+
+        if let TypeRef::Named { name, .. } = ty
+            && self.objects.contains_key(name)
+        {
+            return Some(IrType::Object);
         }
 
         let TypeRef::Named { name, span } = ty else {
@@ -1420,6 +2201,12 @@ impl Lowerer {
             return self.tensor_info_from_type(ty).map(IrValueInfo::tensor);
         }
 
+        if let TypeRef::Named { name, .. } = ty
+            && self.objects.contains_key(name)
+        {
+            return Some(IrValueInfo::object(name.clone()));
+        }
+
         self.lower_type(ty).map(IrValueInfo::scalar)
     }
 
@@ -1460,7 +2247,15 @@ impl Lowerer {
 
         let shape = args.iter().find_map(|arg| {
             if let TypeArg::Shape { dimensions, .. } = arg {
-                Some(dimensions.clone())
+                Some(
+                    dimensions
+                        .iter()
+                        .map(|dimension| match dimension {
+                            ShapeDimension::Literal(value) => TensorShapeDim::Static(*value),
+                            ShapeDimension::Named(name) => TensorShapeDim::Dynamic(name.clone()),
+                        })
+                        .collect::<Vec<_>>(),
+                )
             } else {
                 None
             }
@@ -1474,7 +2269,11 @@ impl Lowerer {
             return None;
         };
 
-        if shape.is_empty() || shape.contains(&0) {
+        if shape.is_empty()
+            || shape
+                .iter()
+                .any(|dimension| matches!(dimension, TensorShapeDim::Static(0)))
+        {
             self.unsupported(
                 *span,
                 "shape Tensor invalide pour LLVM IR V0",
@@ -1558,7 +2357,7 @@ impl Lowerer {
         else {
             self.unsupported(
                 initializer.span(),
-                "Tensor LLVM IR V0 exige tensor(...) ou sparse_tensor(...) comme initialiseur",
+                "Tensor LLVM IR V0 exige tensor(...), sparse_tensor(...), sparse_coo(...) ou sparse_csr(...) comme initialiseur",
                 "exemple: x: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)",
             );
             return None;
@@ -1582,24 +2381,39 @@ impl Lowerer {
             return None;
         };
 
-        let expected_constructor = match &info.storage {
-            TensorStorage::Dense => "tensor",
-            TensorStorage::Sparse { .. } => "sparse_tensor",
+        let constructor = match (&info.storage, name.as_str()) {
+            (TensorStorage::Dense, "tensor") => TensorConstructor::Dense,
+            (TensorStorage::Sparse { .. }, "sparse_tensor") => TensorConstructor::SparseDebug,
+            (TensorStorage::Sparse { pattern }, "sparse_coo") if pattern == "coo" => {
+                TensorConstructor::SparseCoo
+            }
+            (TensorStorage::Sparse { pattern }, "sparse_csr") if pattern == "csr" => {
+                TensorConstructor::SparseCsr
+            }
+            _ => {
+                self.unsupported(
+                    initializer.span(),
+                    format!(
+                        "{} LLVM IR V0 a un constructeur incompatible",
+                        tensor_kind_name(info)
+                    ),
+                    "utilise tensor(...), sparse_coo(...), sparse_csr(...), ou sparse_tensor(...) comme fallback debug",
+                );
+                return None;
+            }
         };
-        if name != expected_constructor {
+        if matches!(info.storage, TensorStorage::Dense) && constructor != TensorConstructor::Dense {
             self.unsupported(
                 initializer.span(),
-                format!(
-                    "{} LLVM IR V0 exige {expected_constructor}(...) comme initialiseur",
-                    tensor_kind_name(info)
-                ),
+                "Tensor dense exige tensor(...) comme initialiseur",
                 "le constructeur doit correspondre au type declare",
             );
             return None;
         }
 
-        let expected_len = info.element_count();
-        if args.len() != expected_len {
+        if let Some(expected_len) = info.static_element_count()
+            && args.len() != expected_len
+        {
             self.diagnostics.error(
                 Some(decl_span),
                 format!(
@@ -1622,8 +2436,10 @@ impl Lowerer {
         Some(IrExpr {
             ty: IrType::Tensor,
             tensor: Some(info.clone()),
+            object: None,
             kind: IrExprKind::TensorLiteral {
                 info: info.clone(),
+                constructor,
                 values,
             },
         })
@@ -1640,7 +2456,7 @@ impl Lowerer {
             return self.lower_tensor_initializer(initializer, expected, scope, decl_span);
         }
 
-        let value = self.lower_expr(initializer, scope, Some(IrType::Tensor))?;
+        let mut value = self.lower_expr(initializer, scope, Some(IrType::Tensor))?;
         if value.ty != IrType::Tensor {
             self.diagnostics.error(
                 Some(initializer.span()),
@@ -1649,7 +2465,7 @@ impl Lowerer {
             );
             return None;
         }
-        if value.tensor.as_ref() != Some(expected) {
+        if !tensor_info_compatible(expected, value.tensor.as_ref()) {
             self.diagnostics.error(
                 Some(initializer.span()),
                 "Tensor incompatible avec le type attendu",
@@ -1657,6 +2473,7 @@ impl Lowerer {
             );
             return None;
         }
+        value.tensor = Some(expected.clone());
         Some(value)
     }
 
@@ -1670,41 +2487,23 @@ impl Lowerer {
     }
 }
 
+fn lower_annotations(annotations: &[Annotation]) -> Vec<IrAnnotation> {
+    annotations
+        .iter()
+        .map(|annotation| IrAnnotation {
+            name: annotation.name.clone(),
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 struct FunctionSignature {
     params: Vec<IrValueInfo>,
     return_type: IrType,
     return_tensor: Option<TensorInfo>,
+    return_object: Option<String>,
     #[allow(dead_code)]
     span: Span,
-}
-
-#[derive(Clone, Debug)]
-struct CapturedDecl {
-    name: String,
-    ty: TypeRef,
-    initializer: Option<Expr>,
-    span: Span,
-}
-
-impl CapturedDecl {
-    fn from_var(decl: &VarDecl) -> Self {
-        Self {
-            name: decl.name.clone(),
-            ty: decl.ty.clone(),
-            initializer: decl.initializer.clone(),
-            span: decl.span,
-        }
-    }
-
-    fn from_const(decl: &ConstDecl) -> Self {
-        Self {
-            name: decl.name.clone(),
-            ty: decl.ty.clone(),
-            initializer: Some(decl.value.clone()),
-            span: decl.span,
-        }
-    }
 }
 
 #[derive(Clone, Default)]
@@ -1753,20 +2552,34 @@ struct ScopeEntry {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct IrValueInfo {
-    ty: IrType,
-    tensor: Option<TensorInfo>,
+pub struct IrValueInfo {
+    pub ty: IrType,
+    pub tensor: Option<TensorInfo>,
+    pub object: Option<String>,
 }
 
 impl IrValueInfo {
     fn scalar(ty: IrType) -> Self {
-        Self { ty, tensor: None }
+        Self {
+            ty,
+            tensor: None,
+            object: None,
+        }
     }
 
     fn tensor(info: TensorInfo) -> Self {
         Self {
             ty: IrType::Tensor,
             tensor: Some(info),
+            object: None,
+        }
+    }
+
+    fn object(name: String) -> Self {
+        Self {
+            ty: IrType::Object,
+            tensor: None,
+            object: Some(name),
         }
     }
 }
@@ -1781,7 +2594,11 @@ fn is_tensor_constructor_call(expr: &Expr) -> bool {
     };
     matches!(
         callee.as_ref(),
-        Expr::Identifier { name, .. } if name == "tensor" || name == "sparse_tensor"
+        Expr::Identifier { name, .. }
+            if matches!(
+                name.as_str(),
+                "tensor" | "sparse_tensor" | "sparse_coo" | "sparse_csr"
+            )
     )
 }
 
@@ -1811,6 +2628,36 @@ fn tensor_kind_name(info: &TensorInfo) -> &'static str {
     }
 }
 
+fn tensor_infos_compatible(expected: Option<&TensorInfo>, actual: Option<&TensorInfo>) -> bool {
+    match (expected, actual) {
+        (Some(expected), Some(actual)) => tensor_info_compatible(expected, Some(actual)),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn tensor_info_compatible(expected: &TensorInfo, actual: Option<&TensorInfo>) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    expected.element == actual.element
+        && expected.storage == actual.storage
+        && tensor_shapes_compatible(&expected.shape, &actual.shape)
+}
+
+fn tensor_shapes_compatible(expected: &[TensorShapeDim], actual: &[TensorShapeDim]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(actual.iter())
+            .all(
+                |(expected, actual)| match (expected.static_value(), actual.static_value()) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    _ => true,
+                },
+            )
+}
+
 fn body_always_returns(body: &[IrStmt]) -> bool {
     body.iter().any(stmt_always_returns)
 }
@@ -1829,6 +2676,7 @@ fn stmt_always_returns(stmt: &IrStmt) -> bool {
         }
         IrStmt::Let { .. }
         | IrStmt::Assign { .. }
+        | IrStmt::FieldAssign { .. }
         | IrStmt::Expr(_)
         | IrStmt::Break
         | IrStmt::Continue
@@ -1851,6 +2699,7 @@ fn stmt_terminates_block(stmt: &IrStmt) -> bool {
         }
         IrStmt::Let { .. }
         | IrStmt::Assign { .. }
+        | IrStmt::FieldAssign { .. }
         | IrStmt::Expr(_)
         | IrStmt::While { .. }
         | IrStmt::For { .. } => false,
@@ -2135,6 +2984,54 @@ mod tests {
     }
 
     #[test]
+    fn lowers_model_persistence_builtins() {
+        let module = lower(
+            r#"
+            model Linear {
+                weights: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+
+                fun apply(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
+                    return matmul(x, self.weights)
+                }
+            }
+
+            fun main() -> Int32 {
+                layer: Linear = Linear()
+                input: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
+                save_model(layer, "linear.jkm")
+                loaded: Linear = load_model("linear.jkm")
+                out: Tensor<Int32, shape=[1, 2]> = loaded.apply(input)
+                return 0
+            }
+            "#,
+        )
+        .expect("IR lowering should support model persistence builtins");
+
+        let main = module
+            .functions
+            .iter()
+            .find(|function| function.name == "main")
+            .expect("main should be lowered");
+        assert!(matches!(
+            &main.body[2],
+            IrStmt::Expr(IrExpr {
+                kind: IrExprKind::SaveModel { .. },
+                ..
+            })
+        ));
+        assert!(matches!(
+            &main.body[3],
+            IrStmt::Let {
+                value: IrExpr {
+                    kind: IrExprKind::LoadModel { .. },
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn lowers_tensor_return_literal_with_interprocedural_ownership() {
         let module = lower(
             r#"
@@ -2159,6 +3056,29 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn lowers_dynamic_shape_signature_with_renamed_local_dimension() {
+        let module = lower(
+            r#"
+            fun echo(batch: Int64, x: Tensor<Int32, shape=[batch, 2]>) -> Tensor<Int32, shape=[batch, 2]> {
+                return x
+            }
+
+            fun main() -> Int32 {
+                n: Int64 = 2
+                values: Tensor<Int32, shape=[n, 2]> = tensor(1, 2, 3, 4)
+                copied: Tensor<Int32, shape=[n, 2]> = echo(n, values)
+                return 0
+            }
+            "#,
+        )
+        .expect("IR lowering should accept dynamic shape names positionally");
+
+        assert_eq!(module.functions[0].name, "echo");
+        assert_eq!(module.functions[0].return_type, IrType::Tensor);
+        assert!(module.functions[0].return_tensor.is_some());
     }
 
     #[test]
@@ -2198,7 +3118,7 @@ mod tests {
                 weights: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
 
                 fun forward(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
-                    return matmul(x, weights)
+                    return matmul(x, self.weights)
                 }
             }
 
@@ -2206,14 +3126,16 @@ mod tests {
                 weights: Tensor<Int32, shape=[2, 2]> = tensor(2, 0, 0, 3)
 
                 fun apply(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
-                    return matmul(x, weights)
+                    return matmul(x, self.weights)
                 }
             }
 
             fun main() -> Int32 {
                 input: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
-                model_output: Tensor<Int32, shape=[1, 2]> = Tiny.forward(input)
-                class_output: Tensor<Int32, shape=[1, 2]> = Linear.apply(input)
+                tiny: Tiny = Tiny()
+                layer: Linear = Linear()
+                model_output: Tensor<Int32, shape=[1, 2]> = tiny.forward(input)
+                class_output: Tensor<Int32, shape=[1, 2]> = layer.apply(input)
                 return 0
             }
             "#,
@@ -2223,19 +3145,12 @@ mod tests {
         assert_eq!(module.functions[0].name, "Tiny.forward");
         assert_eq!(module.functions[1].name, "Linear.apply");
         assert_eq!(module.functions[2].name, "main");
+        assert!(module.objects.iter().any(|object| object.name == "Tiny"));
+        assert!(module.objects.iter().any(|object| object.name == "Linear"));
+        assert_eq!(module.functions[0].params[0].name, "self");
+        assert_eq!(module.functions[0].params[0].ty, IrType::Object);
         assert!(matches!(
             &module.functions[0].body[0],
-            IrStmt::Let {
-                name,
-                value: IrExpr {
-                    kind: IrExprKind::TensorLiteral { .. },
-                    ..
-                },
-                ..
-            } if name == "weights"
-        ));
-        assert!(matches!(
-            &module.functions[0].body[1],
             IrStmt::Return(Some(IrExpr {
                 kind: IrExprKind::TensorOp {
                     op: IrTensorOp::Matmul,
@@ -2248,21 +3163,31 @@ mod tests {
             &module.functions[2].body[1],
             IrStmt::Let {
                 value: IrExpr {
-                    kind: IrExprKind::Call { name, .. },
+                    kind: IrExprKind::ObjectConstruct { object, .. },
                     ..
                 },
                 ..
-            } if name == "Tiny.forward"
+            } if object == "Tiny"
         ));
         assert!(matches!(
             &module.functions[2].body[2],
             IrStmt::Let {
                 value: IrExpr {
-                    kind: IrExprKind::Call { name, .. },
+                    kind: IrExprKind::ObjectConstruct { object, .. },
                     ..
                 },
                 ..
-            } if name == "Linear.apply"
+            } if object == "Linear"
+        ));
+        assert!(matches!(
+            &module.functions[2].body[3],
+            IrStmt::Let {
+                value: IrExpr {
+                    kind: IrExprKind::DynamicCall { method, args, .. },
+                    ..
+                },
+                ..
+            } if method == "forward" && args.first().is_some_and(|arg| arg.ty == IrType::Object)
         ));
     }
 

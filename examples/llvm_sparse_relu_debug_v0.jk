@@ -1,0 +1,10 @@
+module examples.llvm_sparse_relu_debug_v0
+
+fun main() -> Int32 {
+    compact: SparseTensor<Int32, shape=[2, 2], pattern="coo"> = sparse_coo(-1, 0, 3, -4)
+    activated: SparseTensor<Int32, shape=[2, 2], pattern="coo"> = relu(compact)
+    debug_sparse: SparseTensor<Int32, shape=[2, 2], pattern="coo"> = sparse_tensor(1, 0, 0, 2)
+    print(activated)
+    print(debug_sparse)
+    return 0
+}

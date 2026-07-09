@@ -1,0 +1,34 @@
+module examples.llvm_super_call_v0
+
+class Base () {
+    value: Int32 = 1
+
+    fun apply(x: Int32) -> Int32 {
+        return self.value + x
+    }
+}
+
+class Child (Base) {
+    bonus: Int32 = 0
+
+    fun init(value: Int32, bonus: Int32) -> Void {
+        self.value = value
+        self.bonus = bonus
+    }
+
+    fun apply(x: Int32) -> Int32 {
+        parent: Int32 = super.apply(x)
+        return parent + self.bonus
+    }
+}
+
+fun make_base() -> Base {
+    return Child(10, 3)
+}
+
+fun main() -> Int32 {
+    base: Base = make_base()
+    result: Int32 = base.apply(5)
+    print(result)
+    return 0
+}

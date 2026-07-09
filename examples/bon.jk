@@ -1,0 +1,10 @@
+fun main() -> Void {
+    a : Int64 = 1
+    b : Int64 = 43
+    c : Int64 = a * b
+
+    while(c>3000){
+        print("je suis desole")
+        c=c*40
+    }
+}

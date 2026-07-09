@@ -243,8 +243,20 @@ impl fmt::Display for TypeRef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypeArg {
     Type(TypeRef),
-    Shape { dimensions: Vec<usize>, span: Span },
-    Pattern { value: String, span: Span },
+    Shape {
+        dimensions: Vec<ShapeDimension>,
+        span: Span,
+    },
+    Pattern {
+        value: String,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ShapeDimension {
+    Literal(usize),
+    Named(String),
 }
 
 impl TypeArg {
@@ -263,12 +275,21 @@ impl fmt::Display for TypeArg {
             TypeArg::Shape { dimensions, .. } => {
                 let dimensions = dimensions
                     .iter()
-                    .map(usize::to_string)
+                    .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", ");
                 write!(f, "shape=[{dimensions}]")
             }
             TypeArg::Pattern { value, .. } => write!(f, "pattern=\"{value}\""),
+        }
+    }
+}
+
+impl fmt::Display for ShapeDimension {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ShapeDimension::Literal(value) => write!(f, "{value}"),
+            ShapeDimension::Named(name) => f.write_str(name),
         }
     }
 }

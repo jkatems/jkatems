@@ -4,13 +4,14 @@ class Linear () {
     weights: Tensor<Int32, shape=[2, 2]> = tensor(2, 0, 0, 3)
 
     fun apply(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
-        return matmul(x, weights)
+        return matmul(x, self.weights)
     }
 }
 
 fun main() -> Int32 {
     input: Tensor<Int32, shape=[1, 2]> = tensor(4, 5)
-    output: Tensor<Int32, shape=[1, 2]> = Linear.apply(input)
+    layer: Linear = Linear()
+    output: Tensor<Int32, shape=[1, 2]> = layer.apply(input)
 
     print(output)
     return 0

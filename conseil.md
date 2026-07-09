@@ -353,3 +353,168 @@ Positions du conseil:
 Decision validee:
 - Les Tensor locaux sont maintenant alloues dans une arena de fonction.
 - La planification avancee de reutilisation de buffers reste a faire.
+
+## 2026-07-01 00:00:00 WAT - Validation planification locale des temporaires Tensor V0
+
+Objectif:
+- Relacher plus tot les buffers Tensor intermediaires pour permettre leur reutilisation par l'arena de fonction.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide l'approche locale: identifier les expressions Tensor temporaires et les relacher apres leur dernier consommateur immediat.
+  - Demande de garder la planification globale multi-blocs pour un jalon d'optimisation separe.
+
+- QA:
+  - Valide le test LLVM sur `relu(matmul(a, b))`, qui verifie l'ordre `matmul`, `relu`, puis release du temporaire.
+  - Demande de conserver un exemple executable avec diagnostics runtime.
+
+- Expert cybersecurite:
+  - Valide que les variables Tensor locales et les parametres empruntes ne sont pas liberes par erreur.
+  - Valide que la liberation passe toujours par `jkt_tensor_release`, donc par le refcount et l'arena.
+
+- Expert IA:
+  - Valide ce jalon comme base utile avant l'elimination de copies et la fusion de kernels.
+
+Decision validee:
+- La planification locale des buffers temporaires Tensor V0 est ajoutee.
+- Les prochaines optimisations memoire seront la planification globale multi-blocs, l'elimination de copies et la fusion de kernels.
+
+## 2026-07-01 00:00:00 WAT - Validation shapes dynamiques V0 runtime
+
+Objectif:
+- Preparer le backend aux dimensions calculees a l'execution en sortant `shape` et `strides` des constantes globales LLVM.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide la migration vers des tableaux locaux LLVM pour `shape` et `strides`.
+  - Demande de garder la syntaxe source dynamique comme jalon separe pour eviter de melanger parser, type system et runtime dans un seul changement fragile.
+
+- QA:
+  - Valide le test LLVM qui verifie l'absence des anciennes constantes `.tensor.shape.` et `.tensor.strides.`.
+  - Demande de reexecuter les exemples Tensor kernels.
+
+- Expert cybersecurite:
+  - Valide les nouvelles verifications runtime dans `matmul`, `relu` et `softmax`.
+  - Demande de continuer a refuser les pointeurs/descripteurs Tensor incomplets.
+
+- Expert IA:
+  - Valide cette etape comme base necessaire avant shapes variables, sparse reel et kernels fusionnes.
+
+Decision validee:
+- Les shapes dynamiques V0 runtime sont ajoutees.
+- Il reste a definir et implementer la syntaxe source des dimensions non litterales.
+
+## 2026-07-01 00:00:00 WAT - Validation dimensions nommees locales dans `shape`
+
+Objectif:
+- Ajouter une syntaxe source executable pour les dimensions dynamiques locales.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide `shape=[batch, 2]` comme syntaxe V0 pragmatique.
+  - Demande de limiter d'abord le support robuste aux Tensor locaux avant les signatures publiques.
+
+- QA:
+  - Valide l'exemple executable `examples/llvm_dynamic_shape_v0.jk`.
+  - Demande de conserver le test LLVM qui verifie le chargement de `batch` et le calcul runtime de la taille.
+
+- Expert cybersecurite:
+  - Valide le controle runtime `jkt_tensor_require_element_count` avant ecriture du literal Tensor.
+  - Demande de renforcer ensuite la validation statique des dimensions nommees.
+
+- Expert IA:
+  - Valide cette base pour batch dynamique local et futurs pipelines inference.
+
+Decision validee:
+- Les dimensions nommees locales dans `shape=[...]` sont supportees pour les Tensor locaux.
+- Les prochaines couches sont les signatures dynamiques, les contraintes de dimensions et les shapes runtime plus generales.
+
+## 2026-07-01 00:00:00 WAT - Validation durcissement des dimensions dynamiques locales
+
+Objectif:
+- Eviter les dimensions dynamiques silencieusement invalides avant allocation Tensor.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide la verification statique existence/type entier dans le scope local.
+  - Valide la verification runtime de positivite, car la valeur peut changer a l'execution.
+
+- QA:
+  - Valide les tests pour dimension non declaree et non entiere.
+  - Demande de conserver l'exemple executable `llvm_dynamic_shape_v0`.
+
+- Expert cybersecurite:
+  - Valide le remplacement du fallback silencieux par `jkt_tensor_require_positive_dimension`.
+  - Valide le rejet runtime des dimensions nulles ou negatives.
+
+- Expert IA:
+  - Valide cette base pour batches dynamiques locaux.
+
+Decision validee:
+- Les shapes dynamiques locales sont maintenant controlees statiquement et au runtime.
+- La prochaine extension logique est le passage de shapes dynamiques entre fonctions.
+
+## 2026-07-01 00:00:00 WAT - Validation signatures avec shapes dynamiques
+
+Objectif:
+- Permettre le passage de Tensor a shape dynamique entre fonctions simples.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide la compatibilite positionnelle des dimensions dynamiques comme compromis V0.
+  - Demande de ne pas surcharger cette etape avec un systeme complet de contraintes symboliques.
+
+- QA:
+  - Valide l'exemple executable `llvm_dynamic_shape_signature_v0`.
+  - Valide les tests semantique, IR et LLVM dedies.
+
+- Expert cybersecurite:
+  - Valide que les dimensions restent verifiees positives au runtime dans l'appelant.
+
+- Expert IA:
+  - Valide le passage de batch dynamique entre fonctions comme base utile pour inference.
+
+Decision validee:
+- Les fonctions simples supportent maintenant les Tensor a shapes dynamiques.
+- Les contraintes symboliques avancees et les modeles/classes restent hors de ce jalon.
+
+## 2026-07-02 00:00:00 WAT - Validation SparseTensor COO/CSR compact V0
+
+Objectif:
+- Remplacer le stockage sparse dense-backed par un format compact V0 executable.
+
+Positions du conseil:
+
+- Senior developpeur:
+  - Valide l'extension ABI en ajoutant les champs sparse a la fin du descripteur.
+  - Valide la strategie de compactage runtime apres remplissage dense temporaire comme migration progressive.
+
+- QA:
+  - Valide les exemples COO et CSR executables.
+  - Demande de garder les conversions dense/sparse explicites pour un jalon separe.
+
+- Expert cybersecurite:
+  - Valide la copie profonde des metadonnees sparse pour eviter le partage non refcompte des indices.
+
+- Expert IA:
+  - Valide `matmul(sparse, dense)` comme premier kernel utile.
+
+Decision validee:
+- SparseTensor COO/CSR compact V0 est ajoute.
+
+## 2026-07-03 00:00:00 WAT - SparseTensor reel CSR/COO et fallback debug
+
+Decision:
+- Utiliser `sparse_coo(...)` et `sparse_csr(...)` pour les vrais constructeurs compacts.
+- Garder `sparse_tensor(...)` comme fallback debug dense-backed.
+
+Etat:
+- Conversions disponibles: `to_sparse_coo`, `to_sparse_csr`, `to_dense`.
+- Kernels specialises disponibles: `matmul(sparse, dense)` et `relu(sparse)`.
+- Restent a faire: `matmul(dense, sparse)`, `matmul(sparse, sparse)` et `softmax(sparse)`.
+- Les prochains travaux sparse sont conversions dense/sparse, sparse a droite et sparse/sparse.

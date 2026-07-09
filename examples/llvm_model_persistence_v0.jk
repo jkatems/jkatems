@@ -1,0 +1,26 @@
+model Linear {
+    weights: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+
+    fun apply(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
+        return matmul(x, self.weights)
+    }
+}
+
+fun main() -> Int32 {
+    layer: Linear = Linear()
+    input: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
+    baseline: Tensor<Int32, shape=[1, 2]> = layer.apply(input)
+    print(baseline)
+
+    save_model(layer, "target/jkatems/linear_weights.jkm")
+
+    loaded: Linear = load_model("target/jkatems/linear_weights.jkm")
+    once: Tensor<Int32, shape=[1, 2]> = loaded.apply(input)
+    print(once)
+
+    loaded_again: Linear = load_model("target/jkatems/linear_weights.jkm")
+    twice: Tensor<Int32, shape=[1, 2]> = loaded_again.apply(input)
+    print(twice)
+
+    return 0
+}

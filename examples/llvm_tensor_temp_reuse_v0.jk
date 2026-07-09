@@ -1,0 +1,9 @@
+module examples.llvm_tensor_temp_reuse_v0
+
+fun main() -> Int32 {
+    a: Tensor<Int32, shape=[1, 2]> = tensor(1, 2)
+    b: Tensor<Int32, shape=[2, 2]> = tensor(3, 4, 5, 6)
+    activated: Tensor<Int32, shape=[1, 2]> = relu(matmul(a, b))
+    print(activated)
+    return 0
+}

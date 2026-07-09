@@ -1,0 +1,12 @@
+module examples.llvm_sparse_conversion_v0
+
+fun main() -> Int32 {
+    dense: Tensor<Int32, shape=[2, 2]> = tensor(1, 0, 0, 2)
+    coo: SparseTensor<Int32, shape=[2, 2], pattern="coo"> = to_sparse_coo(dense)
+    csr: SparseTensor<Int32, shape=[2, 2], pattern="csr"> = to_sparse_csr(dense)
+    restored: Tensor<Int32, shape=[2, 2]> = to_dense(csr)
+    print(coo)
+    print(csr)
+    print(restored)
+    return 0
+}

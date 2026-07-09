@@ -1,6 +1,20 @@
 fun main()->Void {
     a : Int32 = 45
     b : Int32 = 87
-
+    c : Int32 = a * b
     print(a+b)
+    while (c<300){
+        print(a)
+        print(b)
+        if (b+a>100){
+            a = a+b
+            b = c/a
+            break
+        }
+        else {
+            b : Int64 = 5
+            c= c * cast<Int64>(5)
+        }
+
+    }
 }

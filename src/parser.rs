@@ -327,7 +327,9 @@ impl Parser {
             TokenKind::Identifier(_) if self.check_next(&TokenKind::Colon) => {
                 self.parse_var_decl().map(Statement::Var)
             }
-            TokenKind::Identifier(_) if self.check_next(&TokenKind::Assign) => {
+            TokenKind::Identifier(_)
+                if self.check_next(&TokenKind::Assign) || self.check_next(&TokenKind::Dot) =>
+            {
                 self.parse_assignment().map(Statement::Assignment)
             }
             TokenKind::If => self.parse_if_stmt(),
@@ -344,6 +346,12 @@ impl Parser {
 
     fn parse_assignment(&mut self) -> Option<Assignment> {
         let (target, target_span) = self.expect_identifier("nom de variable attendu")?;
+        let (target, target_span) = if self.matches(&TokenKind::Dot) {
+            let (field, field_span) = self.expect_identifier("nom de champ attendu apres `.`")?;
+            (format!("{target}.{field}"), target_span.merge(field_span))
+        } else {
+            (target, target_span)
+        };
         self.consume(&TokenKind::Assign, "`=` attendu dans l'assignation")?;
         let value = self.parse_expression()?;
 
@@ -557,7 +565,12 @@ impl Parser {
             loop {
                 let token = self.advance().clone();
                 match token.kind {
-                    TokenKind::Integer(value) if value >= 0 => dimensions.push(value as usize),
+                    TokenKind::Integer(value) if value >= 0 => {
+                        dimensions.push(ShapeDimension::Literal(value as usize));
+                    }
+                    TokenKind::Identifier(name) => {
+                        dimensions.push(ShapeDimension::Named(name));
+                    }
                     TokenKind::Integer(_) => self.diagnostics.error(
                         Some(token.span),
                         "dimension negative interdite",
@@ -566,8 +579,8 @@ impl Parser {
                     _ => {
                         self.diagnostics.error(
                             Some(token.span),
-                            "dimension entiere attendue",
-                            Some("exemple: shape=[1, 784]"),
+                            "dimension de shape attendue",
+                            Some("exemples: shape=[1, 784] ou shape=[batch, 784]"),
                         );
                         return None;
                     }

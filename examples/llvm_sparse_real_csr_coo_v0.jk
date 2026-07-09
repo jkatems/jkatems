@@ -1,0 +1,14 @@
+module examples.llvm_sparse_real_csr_coo_v0
+
+fun main() -> Int32 {
+    coo: SparseTensor<Int32, shape=[2, 2], pattern="coo"> = sparse_coo(1, 0, 0, 2)
+    csr: SparseTensor<Int32, shape=[2, 2], pattern="csr"> = sparse_csr(1, 0, 0, 2)
+    dense: Tensor<Int32, shape=[2, 2]> = tensor(3, 4, 5, 6)
+    product_coo: Tensor<Int32, shape=[2, 2]> = matmul(coo, dense)
+    product_csr: Tensor<Int32, shape=[2, 2]> = matmul(csr, dense)
+    print(coo)
+    print(csr)
+    print(product_coo)
+    print(product_csr)
+    return 0
+}

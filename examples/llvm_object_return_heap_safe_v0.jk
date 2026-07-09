@@ -1,0 +1,27 @@
+module examples.llvm_object_return_heap_safe_v0
+
+class Linear () {
+    weights: Tensor<Int32, shape=[2, 2]> = tensor(2, 0, 0, 3)
+
+    fun apply(x: Tensor<Int32, shape=[1, 2]>) -> Tensor<Int32, shape=[1, 2]> {
+        return matmul(x, self.weights)
+    }
+}
+
+fun make_linear() -> Linear {
+    layer: Linear = Linear()
+    return layer
+}
+
+fun passthrough(layer: Linear) -> Linear {
+    return layer
+}
+
+fun main() -> Int32 {
+    input: Tensor<Int32, shape=[1, 2]> = tensor(4, 5)
+    layer: Linear = make_linear()
+    borrowed_return: Linear = passthrough(layer)
+    output: Tensor<Int32, shape=[1, 2]> = borrowed_return.apply(input)
+    print(output)
+    return 0
+}

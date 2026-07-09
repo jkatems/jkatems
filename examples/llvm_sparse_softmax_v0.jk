@@ -1,0 +1,8 @@
+module examples.llvm_sparse_softmax_v0
+
+fun main() -> Int32 {
+    logits: SparseTensor<Float64, shape=[1, 3], pattern="coo"> = sparse_coo(1.0, 2.0, 0.0)
+    probabilities: SparseTensor<Float64, shape=[1, 3], pattern="coo"> = softmax(logits)
+    print(probabilities)
+    return 0
+}

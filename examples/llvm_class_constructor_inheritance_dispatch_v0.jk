@@ -1,0 +1,29 @@
+module examples.llvm_class_constructor_inheritance_dispatch_v0
+
+class Base () {
+    value: Int32 = 1
+
+    fun apply(x: Int32) -> Int32 {
+        return self.value + x
+    }
+}
+
+class Child (Base) {
+    bonus: Int32 = 0
+
+    fun init(value: Int32, bonus: Int32) -> Void {
+        self.value = value
+        self.bonus = bonus
+    }
+
+    fun apply(x: Int32) -> Int32 {
+        return self.value + self.bonus + x
+    }
+}
+
+fun main() -> Int32 {
+    base: Base = Child(10, 3)
+    result: Int32 = base.apply(5)
+    print(result)
+    return 0
+}

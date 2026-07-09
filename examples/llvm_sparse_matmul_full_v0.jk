@@ -1,0 +1,12 @@
+module examples.llvm_sparse_matmul_full_v0
+
+fun main() -> Int32 {
+    dense: Tensor<Int32, shape=[2, 2]> = tensor(3, 4, 5, 6)
+    left: SparseTensor<Int32, shape=[2, 2], pattern="coo"> = sparse_coo(1, 0, 0, 2)
+    right: SparseTensor<Int32, shape=[2, 2], pattern="csr"> = sparse_csr(7, 0, 0, 8)
+    dense_sparse: Tensor<Int32, shape=[2, 2]> = matmul(dense, right)
+    sparse_sparse: Tensor<Int32, shape=[2, 2]> = matmul(left, right)
+    print(dense_sparse)
+    print(sparse_sparse)
+    return 0
+}

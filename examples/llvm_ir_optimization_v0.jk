@@ -1,0 +1,17 @@
+fun add(a: Int32, b: Int32) -> Int32 {
+    return a + b
+}
+
+fun main() -> Int32 {
+    folded: Int32 = add(20, 22)
+    unused: Int32 = folded
+
+    a: Tensor<Int32, shape=[1, 2]> = tensor(5, 6)
+    b: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)
+    output: Tensor<Int32, shape=[1, 2]> = relu(matmul(a, b))
+
+    print(output)
+    return 0
+
+    unreachable: Int32 = 100
+}
