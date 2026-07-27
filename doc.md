@@ -2,7 +2,7 @@
 
 Etat documente: 2026-07-03.
 
-Ce document décrit ce qui existe actuellement dans le langage Jkatems et dans son compilateur Rust. Il ne remplace pas la specification longue du dossier `doc/`, mais donne une reference claire et directe de l'etat actuel.
+Ce document décrit ce qui existe actuellement dans le langage Jkatems et dans son compilateur Rust. Il  donne une reference claire et directe de l'etat actuel.
 
 ## 1. Vision
 

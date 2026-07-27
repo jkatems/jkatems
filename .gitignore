@@ -10,3 +10,7 @@ CONTEXTE_REPRISE.md
 documentation.md
 implementation_roadmap.md
 conseil.md
+manuel.md
+conseil.md
+.gitignore
+*.Rhistory

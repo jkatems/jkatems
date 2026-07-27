@@ -110,7 +110,7 @@ impl SemanticAnalyzer {
                             self.diagnostics.error(
                                 Some(model.span),
                                 format!("modele `{}` deja declare", model.name),
-                                Some("les noms de modeles doivent etre uniques dans la V0"),
+                                Some("les noms de modeles doivent etre uniques dans la V1"),
                             );
                         }
                     }
@@ -119,7 +119,7 @@ impl SemanticAnalyzer {
                             self.diagnostics.error(
                                 Some(class.span),
                                 format!("classe `{}` deja declaree", class.name),
-                                Some("les noms de classes doivent etre uniques dans la V0"),
+                                Some("les noms de classes doivent etre uniques dans la V1"),
                             );
                         }
                         if let Some(parent) = &class.parent {
@@ -185,7 +185,7 @@ impl SemanticAnalyzer {
                         self.diagnostics.error(
                             Some(constant.span),
                             format!("champ herite `{}` deja declare", constant.name),
-                            Some("le masquage de champs herites est interdit en V0"),
+                            Some("le masquage de champs herites est interdit en V1"),
                         );
                     }
                     if !member_names.insert(constant.name.clone()) {
@@ -203,7 +203,7 @@ impl SemanticAnalyzer {
                         self.diagnostics.error(
                             Some(field.span),
                             format!("champ herite `{}` deja declare", field.name),
-                            Some("le masquage de champs herites est interdit en V0"),
+                            Some("le masquage de champs herites est interdit en V1"),
                         );
                     }
                     if !member_names.insert(field.name.clone()) {
@@ -288,7 +288,7 @@ impl SemanticAnalyzer {
             self.diagnostics.error(
                 Some(function.span),
                 format!("override incompatible pour `{}`", function.name),
-                Some("une methode override doit garder exactement les memes parametres et le meme type de retour en V0"),
+                Some("une methode override doit garder exactement les memes parametres et le meme type de retour en V1"),
             );
         }
     }
@@ -829,7 +829,7 @@ impl SemanticAnalyzer {
                 if !type_args.is_empty() {
                     self.diagnostics.error(
                         Some(span),
-                        format!("constructeur `{name}` ne prend pas d'argument generique en V0"),
+                        format!("constructeur `{name}` ne prend pas d'argument generique en V1"),
                         None,
                     );
                 }
@@ -883,7 +883,7 @@ impl SemanticAnalyzer {
                 if !type_args.is_empty() {
                     self.diagnostics.error(
                         Some(span),
-                        format!("{name}(...) ne prend pas d'argument generique en V0"),
+                        format!("{name}(...) ne prend pas d'argument generique en V1"),
                         Some(
                             "la forme vient du type: x: Tensor<Int32, shape=[2, 2]> = tensor(...)",
                         ),
@@ -1019,7 +1019,7 @@ impl SemanticAnalyzer {
                         self.diagnostics.error(
                             Some(input.span()),
                             format!("{name} attend un Tensor, recu {actual}"),
-                            Some("les operations IA V0 travaillent sur Tensor ou SparseTensor"),
+                            Some("les operations IA V1 travaillent sur Tensor ou SparseTensor"),
                         );
                         TypeInfo::Unknown
                     }
@@ -1199,7 +1199,7 @@ impl SemanticAnalyzer {
         if left_shape.len() != 2 || right_shape.len() != 2 {
             self.diagnostics.error(
                 Some(span),
-                "matmul V0 exige deux tenseurs 2D",
+                "matmul V1 exige deux tenseurs 2D",
                 Some("exemple valide: [m, k] x [k, n] -> [m, n]"),
             );
             return TypeInfo::Unknown;
@@ -1307,7 +1307,7 @@ impl SemanticAnalyzer {
                 self.diagnostics.error(
                     Some(span),
                     format!("operation numerique invalide entre {left} et {right}"),
-                    Some("les operateurs arithmetiques V0 attendent des types numeriques"),
+                    Some("les operateurs arithmetiques V1 attendent des types numeriques"),
                 );
                 TypeInfo::Unknown
             }
@@ -1444,7 +1444,7 @@ impl SemanticAnalyzer {
                 if !matches!(pattern.as_str(), "csr" | "coo") {
                     self.diagnostics.error(
                         Some(pattern_span),
-                        format!("pattern sparse `{pattern}` non supporte en V0"),
+                        format!("pattern sparse `{pattern}` non supporte en V1"),
                         Some("patterns acceptes: \"csr\", \"coo\""),
                     );
                 }
@@ -1535,7 +1535,7 @@ impl SemanticAnalyzer {
         let Some((shape, shape_span)) = shape else {
             self.diagnostics.error(
                 Some(span),
-                format!("{generic_name} exige shape=[...] en V0"),
+                format!("{generic_name} exige shape=[...] en V1"),
                 Some("decision actuelle: les dimensions de tenseurs sont obligatoires"),
             );
             return None;
@@ -1572,7 +1572,7 @@ impl SemanticAnalyzer {
                     if !annotation.args.is_empty() {
                         self.diagnostics.warning(
                             Some(annotation.span),
-                            format!("@{} ignore ses arguments en V0", annotation.name),
+                            format!("@{} ignore ses arguments en V1", annotation.name),
                             Some("supprime les arguments pour clarifier l'intention"),
                         );
                     }
@@ -1600,8 +1600,8 @@ impl SemanticAnalyzer {
                             "cpu" => {}
                             "cuda" | "rocm" | "webgpu" | "wasm" => self.diagnostics.warning(
                                 Some(*span),
-                                format!("target `{name}` declare mais non implemente en V0"),
-                                Some("la V0 valide le code mais cible CPU en priorite"),
+                                format!("target `{name}` declare mais non implemente en V1"),
+                                Some("la V1 valide le code mais cible CPU en priorite"),
                             ),
                             _ => self.diagnostics.error(
                                 Some(*span),
@@ -1620,7 +1620,7 @@ impl SemanticAnalyzer {
                 _ => self.diagnostics.warning(
                     Some(annotation.span),
                     format!("annotation @{} inconnue", annotation.name),
-                    Some("le compilateur V0 ignore les annotations non reconnues"),
+                    Some("le compilateur V1 ignore les annotations non reconnues"),
                 ),
             }
         }
@@ -1786,7 +1786,7 @@ impl SemanticAnalyzer {
                     "{name} attend {expected} argument(s), {} recu(s)",
                     args.len()
                 ),
-                Some("verifie la signature dans la specification V0"),
+                Some("verifie la signature dans la specification V1"),
             );
         }
     }

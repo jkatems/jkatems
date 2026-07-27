@@ -1,0 +1,29 @@
+module examples.llvm_v1_features
+
+fun main() -> Int32 {
+    separator: Char = ';'
+    nibble: Int4 = 7
+    small4: Float4 = 1.5
+    small8: Float8 = cast<Float8>(small4)
+    half: Float16 = cast<Float16>(small8)
+    widened: Int32 = cast<Int32>(nibble)
+
+    source: Tensor<Float32, shape=[2]> = tensor(1.25, -2.75)
+    packed: Tensor<Int4, shape=[2]> = quantize<Int4>(source)
+    restored: Tensor<Float16, shape=[2]> = dequantize<Float16>(packed)
+
+    profile {
+        print(separator)
+        print(widened)
+        print(half)
+        print(restored)
+    }
+
+    try {
+        print("try ok")
+    } catch error {
+        print(error)
+    }
+
+    return 0
+}

@@ -250,6 +250,18 @@ impl Optimizer {
                 update: Box::new(self.optimize_stmt(*update)),
                 body: self.optimize_body(body),
             },
+            IrStmt::Try {
+                body,
+                error_name,
+                catch_body,
+            } => IrStmt::Try {
+                body: self.optimize_body(body),
+                error_name,
+                catch_body: self.optimize_body(catch_body),
+            },
+            IrStmt::Profile { body } => IrStmt::Profile {
+                body: self.optimize_body(body),
+            },
             IrStmt::Return(Some(expr)) => IrStmt::Return(Some(self.optimize_expr(expr))),
             other => other,
         }
@@ -291,6 +303,14 @@ impl Optimizer {
                     }
                 }
             }
+            IrExprKind::Cast { value } => IrExpr {
+                ty: expr.ty,
+                tensor: expr.tensor,
+                object: expr.object,
+                kind: IrExprKind::Cast {
+                    value: Box::new(self.optimize_expr(*value)),
+                },
+            },
             IrExprKind::TensorOp { op, args } => {
                 let args = args
                     .into_iter()
@@ -779,15 +799,22 @@ fn count_stmt_ir_nodes(stmt: &IrStmt) -> usize {
                 + body.iter().map(count_stmt_ir_nodes).sum::<usize>()
         }
         IrStmt::Return(Some(expr)) => 1 + count_expr_ir_nodes(expr),
+        IrStmt::Try {
+            body, catch_body, ..
+        } => {
+            1 + body.iter().map(count_stmt_ir_nodes).sum::<usize>()
+                + catch_body.iter().map(count_stmt_ir_nodes).sum::<usize>()
+        }
+        IrStmt::Profile { body } => 1 + body.iter().map(count_stmt_ir_nodes).sum::<usize>(),
         IrStmt::Break | IrStmt::Continue | IrStmt::Return(None) => 1,
     }
 }
 
 fn count_expr_ir_nodes(expr: &IrExpr) -> usize {
     match &expr.kind {
-        IrExprKind::Unary { expr, .. } | IrExprKind::Read { prompt: expr } => {
-            1 + count_expr_ir_nodes(expr)
-        }
+        IrExprKind::Unary { expr, .. }
+        | IrExprKind::Cast { value: expr }
+        | IrExprKind::Read { prompt: expr } => 1 + count_expr_ir_nodes(expr),
         IrExprKind::Binary { left, right, .. } => {
             1 + count_expr_ir_nodes(left) + count_expr_ir_nodes(right)
         }
@@ -865,6 +892,10 @@ fn stmt_has_tensor_ai_pattern(stmt: &IrStmt) -> bool {
                 || body_has_tensor_ai_pattern(body)
         }
         IrStmt::Return(Some(expr)) => expr_has_tensor_ai_pattern(expr),
+        IrStmt::Try {
+            body, catch_body, ..
+        } => body_has_tensor_ai_pattern(body) || body_has_tensor_ai_pattern(catch_body),
+        IrStmt::Profile { body } => body_has_tensor_ai_pattern(body),
         IrStmt::Break | IrStmt::Continue | IrStmt::Return(None) => false,
     }
 }
@@ -883,9 +914,9 @@ fn expr_has_tensor_ai_pattern(expr: &IrExpr) -> bool {
         }
         IrExprKind::TensorLiteral { values, .. } => values.iter().any(expr_has_tensor_ai_pattern),
         IrExprKind::LoadModel { .. } | IrExprKind::SaveModel { .. } => true,
-        IrExprKind::Unary { expr, .. } | IrExprKind::Read { prompt: expr } => {
-            expr_has_tensor_ai_pattern(expr)
-        }
+        IrExprKind::Unary { expr, .. }
+        | IrExprKind::Cast { value: expr }
+        | IrExprKind::Read { prompt: expr } => expr_has_tensor_ai_pattern(expr),
         IrExprKind::Binary { left, right, .. } => {
             expr_has_tensor_ai_pattern(left) || expr_has_tensor_ai_pattern(right)
         }

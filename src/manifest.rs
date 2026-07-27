@@ -153,7 +153,7 @@ impl<'a> ManifestParser<'a> {
             self.error(
                 line,
                 "valeur de manifeste invalide",
-                Some("les valeurs V0 doivent etre des chaines entre guillemets"),
+                Some("les valeurs V1 doivent etre des chaines entre guillemets"),
             );
             return;
         };
@@ -190,7 +190,7 @@ impl<'a> ManifestParser<'a> {
                     self.error(
                         line,
                         "version de paquet invalide",
-                        Some("format V0 attendu: MAJOR.MINOR.PATCH, exemple 0.1.0"),
+                        Some("format V1 attendu: MAJOR.MINOR.PATCH, exemple 0.1.0"),
                     );
                 }
             }
@@ -216,7 +216,7 @@ impl<'a> ManifestParser<'a> {
                 _ => self.error(
                     line,
                     format!("backend `{value}` non supporte"),
-                    Some("backend V0 supporte: llvm-ir"),
+                    Some("backend V1 supporte: llvm-ir"),
                 ),
             },
             _ => self.error(
@@ -266,7 +266,7 @@ impl<'a> ManifestParser<'a> {
             self.error(
                 line,
                 format!("champ `{field}` manquant"),
-                Some("le manifeste local V0 exige package.name et package.version"),
+                Some("le manifeste local V1 exige package.name et package.version"),
             );
         }
         value

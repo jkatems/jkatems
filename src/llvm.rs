@@ -40,6 +40,17 @@ impl ModuleEmitter {
         self.output.push_str("declare ptr @jkt_runtime_version()\n");
         self.output
             .push_str("declare void @jkt_runtime_diagnostics()\n");
+        self.output
+            .push_str("declare ptr @jkt_try_buffer_alloc()\n");
+        self.output
+            .push_str("declare void @jkt_try_buffer_free(ptr)\n");
+        self.output.push_str("declare void @jkt_try_push(ptr)\n");
+        self.output.push_str("declare void @jkt_try_pop()\n");
+        self.output.push_str("declare ptr @jkt_try_error()\n");
+        self.output
+            .push_str("declare i32 @setjmp(ptr) returns_twice\n");
+        self.output.push_str("declare i64 @jkt_profile_begin()\n");
+        self.output.push_str("declare void @jkt_profile_end(i64)\n");
         self.output.push_str("declare ptr @jkt_arena_create()\n");
         self.output.push_str("declare void @jkt_arena_reset(ptr)\n");
         self.output
@@ -57,6 +68,7 @@ impl ModuleEmitter {
         self.output
             .push_str("declare i64 @jkt_object_live_bytes()\n");
         self.output.push_str("declare void @jkt_print_bool(i8)\n");
+        self.output.push_str("declare void @jkt_print_char(i32)\n");
         self.output.push_str("declare void @jkt_print_i64(i64)\n");
         self.output.push_str("declare void @jkt_print_u64(i64)\n");
         self.output
@@ -106,6 +118,8 @@ impl ModuleEmitter {
         self.output
             .push_str("declare void @jkt_sparse_to_dense(ptr, ptr)\n");
         self.output
+            .push_str("declare void @jkt_tensor_cast(ptr, ptr)\n");
+        self.output
             .push_str("declare void @jkt_tensor_matmul(ptr, ptr, ptr)\n");
         self.output
             .push_str("declare void @jkt_tensor_matmul_relu(ptr, ptr, ptr)\n");
@@ -134,6 +148,7 @@ impl ModuleEmitter {
         self.output.push_str("declare float @jkt_read_f32(ptr)\n");
         self.output.push_str("declare double @jkt_read_f64(ptr)\n");
         self.output.push_str("declare i8 @jkt_read_bool(ptr)\n");
+        self.output.push_str("declare i32 @jkt_read_char(ptr)\n");
         self.output
             .push_str("declare ptr @jkt_read_string(ptr)\n\n");
 
@@ -227,6 +242,7 @@ struct FunctionEmitter {
     function_return_object: Option<String>,
     tensor_return_dest: Option<String>,
     function_arena: Option<String>,
+    try_buffers: Vec<String>,
 }
 
 impl FunctionEmitter {
@@ -252,6 +268,7 @@ impl FunctionEmitter {
             function_return_object: None,
             tensor_return_dest: None,
             function_arena: None,
+            try_buffers: Vec::new(),
         }
     }
 
@@ -433,6 +450,20 @@ impl FunctionEmitter {
                 }
                 true
             }
+            IrStmt::Try {
+                body,
+                error_name,
+                catch_body,
+            } => self.emit_try(body, error_name, catch_body),
+            IrStmt::Profile { body } => {
+                let started = self.next_temp();
+                self.line(format!("  {started} = call i64 @jkt_profile_begin()"));
+                let terminated = self.emit_stmt_sequence(body);
+                if !terminated {
+                    self.line(format!("  call void @jkt_profile_end(i64 {started})"));
+                }
+                terminated
+            }
             IrStmt::Expr(expr) => {
                 self.emit_expr(expr);
                 false
@@ -522,6 +553,55 @@ impl FunctionEmitter {
         self.locals = outer_locals;
         self.line(format!("{end_label}:"));
         false
+    }
+
+    fn emit_try(&mut self, body: &[IrStmt], error_name: &str, catch_body: &[IrStmt]) -> bool {
+        let body_label = self.next_block_label("try.body");
+        let catch_label = self.next_block_label("try.catch");
+        let end_label = self.next_block_label("try.end");
+        let buffer = self.next_temp();
+        self.line(format!("  {buffer} = call ptr @jkt_try_buffer_alloc()"));
+        self.line(format!("  call void @jkt_try_push(ptr {buffer})"));
+        let status = self.next_temp();
+        self.line(format!("  {status} = call i32 @setjmp(ptr {buffer})"));
+        let succeeded = self.next_temp();
+        self.line(format!("  {succeeded} = icmp eq i32 {status}, 0"));
+        self.line(format!(
+            "  br i1 {succeeded}, label %{body_label}, label %{catch_label}"
+        ));
+
+        let saved_locals = self.locals.clone();
+        self.line(format!("{body_label}:"));
+        self.try_buffers.push(buffer.clone());
+        let body_terminated = self.emit_stmt_sequence(body);
+        self.try_buffers.pop();
+        if !body_terminated {
+            self.line("  call void @jkt_try_pop()");
+            self.line(format!("  call void @jkt_try_buffer_free(ptr {buffer})"));
+            self.line(format!("  br label %{end_label}"));
+        }
+
+        self.locals = saved_locals.clone();
+        self.line(format!("{catch_label}:"));
+        let error = self.next_temp();
+        self.line(format!("  {error} = call ptr @jkt_try_error()"));
+        self.line("  call void @jkt_try_pop()");
+        self.line(format!("  call void @jkt_try_buffer_free(ptr {buffer})"));
+        let error_slot = self.allocate_local(error_name, IrType::String);
+        self.line(format!("  store ptr {error}, ptr {}", error_slot.ptr));
+        self.locals.insert(error_name.to_string(), error_slot);
+        let catch_terminated = self.emit_stmt_sequence(catch_body);
+        if !catch_terminated {
+            self.line(format!("  br label %{end_label}"));
+        }
+
+        self.locals = saved_locals;
+        if body_terminated && catch_terminated {
+            true
+        } else {
+            self.line(format!("{end_label}:"));
+            false
+        }
     }
 
     fn emit_while(&mut self, condition: &IrExpr, body: &[IrStmt]) -> bool {
@@ -666,6 +746,7 @@ impl FunctionEmitter {
                 ));
                 temp
             }
+            IrExprKind::Cast { value } => self.emit_cast(expr.ty, value),
             IrExprKind::Call { name, args } => {
                 if expr.ty == IrType::Tensor {
                     let Some(info) = expr.tensor.as_ref() else {
@@ -755,6 +836,49 @@ impl FunctionEmitter {
         }
     }
 
+    fn emit_cast(&mut self, target: IrType, value: &IrExpr) -> String {
+        let rendered = self.emit_expr(value);
+        if llvm_type(target) == llvm_type(value.ty) {
+            return rendered;
+        }
+        let temp = self.next_temp();
+        let instruction = if value.ty.is_float() && target.is_float() {
+            if target == IrType::Float64 {
+                "fpext"
+            } else {
+                "fptrunc"
+            }
+        } else if value.ty.is_float() {
+            if target.is_signed_integer() {
+                "fptosi"
+            } else {
+                "fptoui"
+            }
+        } else if target.is_float() {
+            if value.ty.is_signed_integer() {
+                "sitofp"
+            } else {
+                "uitofp"
+            }
+        } else {
+            let source_bits = integer_bits(value.ty);
+            let target_bits = integer_bits(target);
+            if source_bits > target_bits {
+                "trunc"
+            } else if value.ty.is_signed_integer() {
+                "sext"
+            } else {
+                "zext"
+            }
+        };
+        self.line(format!(
+            "  {temp} = {instruction} {} {rendered} to {}",
+            llvm_type(value.ty),
+            llvm_type(target)
+        ));
+        temp
+    }
+
     fn emit_runtime_read(
         &mut self,
         return_type: &str,
@@ -784,6 +908,14 @@ impl FunctionEmitter {
                 let extended = self.next_temp();
                 self.line(format!("  {extended} = zext i1 {rendered} to i8"));
                 self.line(format!("  call void @jkt_print_bool(i8 {extended})"));
+            }
+            IrType::Char => {
+                self.line(format!("  call void @jkt_print_char(i32 {rendered})"));
+            }
+            IrType::Int4 => {
+                let extended = self.next_temp();
+                self.line(format!("  {extended} = sext i8 {rendered} to i64"));
+                self.line(format!("  call void @jkt_print_i64(i64 {extended})"));
             }
             IrType::Int8 | IrType::Int16 => {
                 let extended = self.next_temp();
@@ -817,7 +949,7 @@ impl FunctionEmitter {
             IrType::UInt64 => {
                 self.line(format!("  call void @jkt_print_u64(i64 {rendered})"));
             }
-            IrType::Float32 => {
+            IrType::Float4 | IrType::Float8 | IrType::Float16 | IrType::Float32 => {
                 let extended = self.next_temp();
                 self.line(format!("  {extended} = fpext float {rendered} to double"));
                 self.line(format!("  call void @jkt_print_f64(double {extended})"));
@@ -1384,6 +1516,17 @@ impl FunctionEmitter {
                 ));
                 self.release_tensor_operand(input_operand);
             }
+            IrTensorOp::Quantize | IrTensorOp::Dequantize => {
+                let Some(input) = args.first() else {
+                    return;
+                };
+                let input_operand = self.emit_tensor_operand(input);
+                self.line(format!(
+                    "  call void @jkt_tensor_cast(ptr {dest}, ptr {})",
+                    input_operand.ptr
+                ));
+                self.release_tensor_operand(input_operand);
+            }
         }
     }
 
@@ -1717,6 +1860,10 @@ impl FunctionEmitter {
     }
 
     fn emit_function_cleanup(&mut self) {
+        for buffer in self.try_buffers.clone().iter().rev() {
+            self.line("  call void @jkt_try_pop()");
+            self.line(format!("  call void @jkt_try_buffer_free(ptr {buffer})"));
+        }
         self.emit_object_cleanup();
         self.emit_tensor_cleanup();
         if let Some(arena) = self.function_arena.clone() {
@@ -1807,11 +1954,12 @@ fn llvm_type(ty: IrType) -> &'static str {
         IrType::Void => "void",
         IrType::Bool => "i1",
         IrType::String | IrType::Tensor | IrType::Object => "ptr",
-        IrType::Int8 | IrType::UInt8 => "i8",
+        IrType::Int4 | IrType::Int8 | IrType::UInt8 => "i8",
+        IrType::Char => "i32",
         IrType::Int16 | IrType::UInt16 => "i16",
         IrType::Int32 | IrType::UInt32 => "i32",
         IrType::Int64 | IrType::UInt64 => "i64",
-        IrType::Float32 => "float",
+        IrType::Float4 | IrType::Float8 | IrType::Float16 | IrType::Float32 => "float",
         IrType::Float64 => "double",
     }
 }
@@ -1819,6 +1967,8 @@ fn llvm_type(ty: IrType) -> &'static str {
 fn read_function_name(ty: IrType) -> &'static str {
     match ty {
         IrType::Int8 => "jkt_read_i8",
+        IrType::Int4 => "jkt_read_i8",
+        IrType::Char => "jkt_read_char",
         IrType::Int16 => "jkt_read_i16",
         IrType::Int32 => "jkt_read_i32",
         IrType::Int64 => "jkt_read_i64",
@@ -1826,7 +1976,7 @@ fn read_function_name(ty: IrType) -> &'static str {
         IrType::UInt16 => "jkt_read_u16",
         IrType::UInt32 => "jkt_read_u32",
         IrType::UInt64 => "jkt_read_u64",
-        IrType::Float32 => "jkt_read_f32",
+        IrType::Float4 | IrType::Float8 | IrType::Float16 | IrType::Float32 => "jkt_read_f32",
         IrType::Float64 => "jkt_read_f64",
         _ => "jkt_read_string",
     }
@@ -1869,9 +2019,14 @@ fn binary_instruction(op: IrBinaryOp, ty: IrType) -> String {
 
 fn tensor_element_byte_size(element: TensorElement) -> usize {
     match element {
-        TensorElement::Int8 | TensorElement::UInt8 => 1,
+        TensorElement::Int4 | TensorElement::Int8 | TensorElement::UInt8 => 1,
         TensorElement::Int16 | TensorElement::UInt16 => 2,
-        TensorElement::Int32 | TensorElement::UInt32 | TensorElement::Float32 => 4,
+        TensorElement::Int32
+        | TensorElement::UInt32
+        | TensorElement::Float4
+        | TensorElement::Float8
+        | TensorElement::Float16
+        | TensorElement::Float32 => 4,
         TensorElement::Int64 | TensorElement::UInt64 | TensorElement::Float64 => 8,
     }
 }
@@ -1888,6 +2043,21 @@ fn tensor_dtype_code(element: TensorElement) -> i32 {
         TensorElement::UInt64 => 8,
         TensorElement::Float32 => 9,
         TensorElement::Float64 => 10,
+        TensorElement::Int4 => 11,
+        TensorElement::Float4 => 12,
+        TensorElement::Float8 => 13,
+        TensorElement::Float16 => 14,
+    }
+}
+
+fn integer_bits(ty: IrType) -> u8 {
+    match ty {
+        IrType::Bool => 1,
+        IrType::Int4 | IrType::Int8 | IrType::UInt8 => 8,
+        IrType::Int16 | IrType::UInt16 => 16,
+        IrType::Char | IrType::Int32 | IrType::UInt32 => 32,
+        IrType::Int64 | IrType::UInt64 => 64,
+        _ => 0,
     }
 }
 
@@ -2688,5 +2858,58 @@ mod tests {
         assert!(output.llvm_ir.contains("@__jkatems_vtable_Linear"));
         assert!(output.llvm_ir.contains("%field.tensor.data."));
         assert!(output.llvm_ir.contains("call void @jkt_tensor_release(ptr"));
+    }
+
+    #[test]
+    fn emits_v1_scalar_cast_profile_and_try() {
+        let output = compile_source_to_llvm_ir(
+            r#"
+            fun main() -> Int32 {
+                c: Char = ';'
+                nibble: Int4 = 7
+                f4: Float4 = 1.5
+                f8: Float8 = cast<Float8>(f4)
+                f16: Float16 = cast<Float16>(f8)
+                value: Int32 = cast<Int32>(nibble)
+                profile { print(c) }
+                try { print(f16) } catch error { print(error) }
+                return value
+            }
+            "#,
+        )
+        .expect("V1 scalar features should lower to LLVM");
+
+        assert!(output.llvm_ir.contains("call void @jkt_print_char(i32"));
+        assert!(output.llvm_ir.contains("call i64 @jkt_profile_begin()"));
+        assert!(output.llvm_ir.contains("call void @jkt_profile_end(i64"));
+        assert!(output.llvm_ir.contains("call i32 @setjmp(ptr"));
+        assert!(output.llvm_ir.contains("try.catch"));
+        assert!(output.llvm_ir.contains("call ptr @jkt_try_error()"));
+    }
+
+    #[test]
+    fn emits_v1_quantize_and_dequantize() {
+        let output = compile_source_to_llvm_ir(
+            r#"
+            fun main() -> Int32 {
+                source: Tensor<Float32, shape=[2]> = tensor(1.25, -2.75)
+                packed: Tensor<Int4, shape=[2]> = quantize<Int4>(source)
+                restored: Tensor<Float16, shape=[2]> = dequantize<Float16>(packed)
+                print(restored)
+                return 0
+            }
+            "#,
+        )
+        .expect("V1 tensor conversions should lower to LLVM");
+
+        assert_eq!(
+            output
+                .llvm_ir
+                .matches("call void @jkt_tensor_cast(ptr")
+                .count(),
+            2
+        );
+        assert!(output.llvm_ir.contains("store i32 11, ptr"));
+        assert!(output.llvm_ir.contains("store i32 14, ptr"));
     }
 }

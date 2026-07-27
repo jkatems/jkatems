@@ -302,7 +302,7 @@ impl Parser {
                 _ => {
                     self.error_here(
                         "membre de classe invalide",
-                        Some("une classe V0 accepte des constantes, champs types ou fonctions fun"),
+                        Some("une classe V1 accepte des constantes, champs types ou fonctions fun"),
                     );
                     self.synchronize();
                 }
@@ -859,7 +859,7 @@ impl Parser {
             self.diagnostics.error(
                 Some(annotation.span),
                 format!("annotation interdite sur {target}"),
-                Some("les annotations V0 s'appliquent aux fonctions et aux modeles"),
+                Some("les annotations V1 s'appliquent aux fonctions et aux modeles"),
             );
         }
     }

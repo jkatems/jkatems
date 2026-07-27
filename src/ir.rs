@@ -98,6 +98,14 @@ pub enum IrStmt {
     },
     Break,
     Continue,
+    Try {
+        body: Vec<IrStmt>,
+        error_name: String,
+        catch_body: Vec<IrStmt>,
+    },
+    Profile {
+        body: Vec<IrStmt>,
+    },
     Return(Option<IrExpr>),
 }
 
@@ -158,6 +166,9 @@ pub enum IrExprKind {
         left: Box<IrExpr>,
         right: Box<IrExpr>,
     },
+    Cast {
+        value: Box<IrExpr>,
+    },
     Call {
         name: String,
         args: Vec<IrExpr>,
@@ -203,6 +214,8 @@ pub enum IrTensorOp {
     ToSparseCoo,
     ToSparseCsr,
     ToDense,
+    Quantize,
+    Dequantize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,6 +233,8 @@ pub enum IrType {
     String,
     Tensor,
     Object,
+    Char,
+    Int4,
     Int8,
     Int16,
     Int32,
@@ -228,6 +243,9 @@ pub enum IrType {
     UInt16,
     UInt32,
     UInt64,
+    Float4,
+    Float8,
+    Float16,
     Float32,
     Float64,
 }
@@ -280,6 +298,7 @@ pub enum TensorStorage {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TensorElement {
+    Int4,
     Int8,
     Int16,
     Int32,
@@ -288,6 +307,9 @@ pub enum TensorElement {
     UInt16,
     UInt32,
     UInt64,
+    Float4,
+    Float8,
+    Float16,
     Float32,
     Float64,
 }
@@ -295,6 +317,7 @@ pub enum TensorElement {
 impl TensorElement {
     pub fn ir_type(self) -> IrType {
         match self {
+            Self::Int4 => IrType::Int4,
             Self::Int8 => IrType::Int8,
             Self::Int16 => IrType::Int16,
             Self::Int32 => IrType::Int32,
@@ -303,6 +326,9 @@ impl TensorElement {
             Self::UInt16 => IrType::UInt16,
             Self::UInt32 => IrType::UInt32,
             Self::UInt64 => IrType::UInt64,
+            Self::Float4 => IrType::Float4,
+            Self::Float8 => IrType::Float8,
+            Self::Float16 => IrType::Float16,
             Self::Float32 => IrType::Float32,
             Self::Float64 => IrType::Float64,
         }
@@ -312,6 +338,7 @@ impl TensorElement {
 impl fmt::Display for TensorElement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
+            Self::Int4 => "Int4",
             Self::Int8 => "Int8",
             Self::Int16 => "Int16",
             Self::Int32 => "Int32",
@@ -320,6 +347,9 @@ impl fmt::Display for TensorElement {
             Self::UInt16 => "UInt16",
             Self::UInt32 => "UInt32",
             Self::UInt64 => "UInt64",
+            Self::Float4 => "Float4",
+            Self::Float8 => "Float8",
+            Self::Float16 => "Float16",
             Self::Float32 => "Float32",
             Self::Float64 => "Float64",
         };
@@ -332,6 +362,8 @@ impl IrType {
         matches!(
             self,
             Self::Bool
+                | Self::Char
+                | Self::Int4
                 | Self::Int8
                 | Self::Int16
                 | Self::Int32
@@ -344,7 +376,10 @@ impl IrType {
     }
 
     pub fn is_signed_integer(self) -> bool {
-        matches!(self, Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64)
+        matches!(
+            self,
+            Self::Int4 | Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64
+        )
     }
 
     pub fn is_unsigned_integer(self) -> bool {
@@ -355,7 +390,10 @@ impl IrType {
     }
 
     pub fn is_float(self) -> bool {
-        matches!(self, Self::Float32 | Self::Float64)
+        matches!(
+            self,
+            Self::Float4 | Self::Float8 | Self::Float16 | Self::Float32 | Self::Float64
+        )
     }
 
     pub fn zero_literal(self) -> &'static str {
@@ -364,7 +402,7 @@ impl IrType {
             Self::String | Self::Tensor => "null",
             Self::Object => "null",
             Self::Bool => "0",
-            Self::Float32 | Self::Float64 => "0.0",
+            Self::Float4 | Self::Float8 | Self::Float16 | Self::Float32 | Self::Float64 => "0.0",
             _ => "0",
         }
     }
@@ -378,6 +416,8 @@ impl fmt::Display for IrType {
             Self::String => "String",
             Self::Tensor => "Tensor",
             Self::Object => "Object",
+            Self::Char => "Char",
+            Self::Int4 => "Int4",
             Self::Int8 => "Int8",
             Self::Int16 => "Int16",
             Self::Int32 => "Int32",
@@ -386,6 +426,9 @@ impl fmt::Display for IrType {
             Self::UInt16 => "UInt16",
             Self::UInt32 => "UInt32",
             Self::UInt64 => "UInt64",
+            Self::Float4 => "Float4",
+            Self::Float8 => "Float8",
+            Self::Float16 => "Float16",
             Self::Float32 => "Float32",
             Self::Float64 => "Float64",
         };
@@ -429,17 +472,17 @@ impl Lowerer {
                 }
                 Item::Declaration(Declaration::Const(decl)) => self.unsupported(
                     decl.span,
-                    "constante top-level non supportee par LLVM IR V0",
+                    "constante top-level non supportee par LLVM IR V1",
                     "place la constante dans une fonction pour ce jalon",
                 ),
                 Item::Declaration(Declaration::Var(decl)) => self.unsupported(
                     decl.span,
-                    "variable top-level non supportee par LLVM IR V0",
+                    "variable top-level non supportee par LLVM IR V1",
                     "place la variable dans une fonction pour ce jalon",
                 ),
                 Item::Statement(stmt) => self.unsupported(
                     stmt.span(),
-                    "instruction top-level non supportee par LLVM IR V0",
+                    "instruction top-level non supportee par LLVM IR V1",
                     "declare une fonction main() pour produire du LLVM IR",
                 ),
                 Item::Module(_) | Item::Import(_) => {}
@@ -725,7 +768,7 @@ impl Lowerer {
             self.diagnostics.error(
                 Some(function.span),
                 format!(
-                    "fonction `{}` sans return compatible LLVM IR V0",
+                    "fonction `{}` sans return compatible LLVM IR V1",
                     function.name
                 ),
                 Some("ajoute un return top-level dans le corps de la fonction"),
@@ -837,7 +880,7 @@ impl Lowerer {
                 if self.loop_depth == 0 {
                     self.diagnostics.error(
                         Some(*span),
-                        "break en dehors d'une boucle LLVM IR V0",
+                        "break en dehors d'une boucle LLVM IR V1",
                         Some("place break dans un for ou while"),
                     );
                     return None;
@@ -848,7 +891,7 @@ impl Lowerer {
                 if self.loop_depth == 0 {
                     self.diagnostics.error(
                         Some(*span),
-                        "continue en dehors d'une boucle LLVM IR V0",
+                        "continue en dehors d'une boucle LLVM IR V1",
                         Some("place continue dans un for ou while"),
                     );
                     return None;
@@ -866,7 +909,7 @@ impl Lowerer {
                     self.diagnostics.error(
                         Some(*span),
                         format!("condition if de type {}, Bool attendu", condition.ty),
-                        Some("les branches LLVM V0 exigent une condition Bool"),
+                        Some("les branches LLVM V1 exigent une condition Bool"),
                     );
                     return None;
                 }
@@ -915,7 +958,7 @@ impl Lowerer {
                     self.diagnostics.error(
                         Some(*span),
                         format!("condition for de type {}, Bool attendu", condition.ty),
-                        Some("les boucles LLVM V0 exigent une condition Bool"),
+                        Some("les boucles LLVM V1 exigent une condition Bool"),
                     );
                     return None;
                 }
@@ -949,7 +992,7 @@ impl Lowerer {
                     self.diagnostics.error(
                         Some(*span),
                         format!("condition while de type {}, Bool attendu", condition.ty),
-                        Some("les boucles LLVM V0 exigent une condition Bool"),
+                        Some("les boucles LLVM V1 exigent une condition Bool"),
                     );
                     return None;
                 }
@@ -968,21 +1011,46 @@ impl Lowerer {
 
                 Some(IrStmt::While { condition, body })
             }
-            Statement::Try { span, .. } => {
-                self.unsupported(
-                    *span,
-                    "try/catch non supporte par LLVM IR V0",
-                    "jalon futur: strategie Result<T,E> et erreurs",
+            Statement::Try {
+                body,
+                error_name,
+                catch_body,
+                ..
+            } => {
+                let mut body_scope = scope.clone();
+                let body = self.lower_statement_sequence(
+                    &body.statements,
+                    &mut body_scope,
+                    return_type,
+                    return_tensor,
                 );
-                None
+                let mut catch_scope = scope.clone();
+                catch_scope.define(
+                    error_name.clone(),
+                    IrValueInfo::scalar(IrType::String),
+                    catch_body.span,
+                );
+                let catch_body = self.lower_statement_sequence(
+                    &catch_body.statements,
+                    &mut catch_scope,
+                    return_type,
+                    return_tensor,
+                );
+                Some(IrStmt::Try {
+                    body,
+                    error_name: error_name.clone(),
+                    catch_body,
+                })
             }
-            Statement::Profile { span, .. } => {
-                self.unsupported(
-                    *span,
-                    "profile non supporte par LLVM IR V0",
-                    "le profiling dependra du runtime",
+            Statement::Profile { body, .. } => {
+                let mut profile_scope = scope.clone();
+                let body = self.lower_statement_sequence(
+                    &body.statements,
+                    &mut profile_scope,
+                    return_type,
+                    return_tensor,
                 );
-                None
+                Some(IrStmt::Profile { body })
             }
         }
     }
@@ -996,8 +1064,8 @@ impl Lowerer {
         let Some(initializer) = &decl.initializer else {
             self.diagnostics.error(
                 Some(decl.span),
-                "variable sans initialiseur non supportee par LLVM IR V0",
-                Some("LLVM IR V0 exige une valeur initiale explicite"),
+                "variable sans initialiseur non supportee par LLVM IR V1",
+                Some("LLVM IR V1 exige une valeur initiale explicite"),
             );
             scope.define(decl.name.clone(), info, decl.span);
             return None;
@@ -1083,7 +1151,7 @@ impl Lowerer {
             if !entry.tensor_assignable {
                 self.unsupported(
                     assignment.span,
-                    "assignation Tensor sur parametre emprunte non supportee par LLVM IR V0",
+                    "assignation Tensor sur parametre emprunte non supportee par LLVM IR V1",
                     "assigne uniquement des Tensor locaux possedes pour ce jalon",
                 );
                 return None;
@@ -1108,7 +1176,7 @@ impl Lowerer {
 
         self.diagnostics.error(
             Some(span),
-            "Tensor local possede dans une portee conditionnelle ou iterative non supporte par LLVM IR V0",
+            "Tensor local possede dans une portee conditionnelle ou iterative non supporte par LLVM IR V1",
             Some("declare le Tensor avant la branche/boucle, puis assigne-le dans la portee si necessaire"),
         );
         false
@@ -1147,7 +1215,7 @@ impl Lowerer {
                     self.diagnostics.error(
                         Some(*span),
                         format!("variable `{name}` absente de l'IR"),
-                        Some("LLVM IR V0 ne supporte que les variables locales et parametres"),
+                        Some("LLVM IR V1 ne supporte que les variables locales et parametres"),
                     );
                     return None;
                 };
@@ -1171,7 +1239,7 @@ impl Lowerer {
                 if !expr.ty.is_integer() && !expr.ty.is_float() {
                     self.diagnostics.error(
                         Some(*span),
-                        "operateur unaire LLVM IR V0 exige un type numerique",
+                        "operateur unaire LLVM IR V1 exige un type numerique",
                         None,
                     );
                     return None;
@@ -1310,14 +1378,12 @@ impl Lowerer {
                     kind: IrExprKind::String(value.clone()),
                 })
             }
-            Literal::Char { span, .. } => {
-                self.unsupported(
-                    *span,
-                    "Char non supporte par LLVM IR V0",
-                    "utilise un entier pour ce jalon",
-                );
-                None
-            }
+            Literal::Char { value, .. } => Some(IrExpr {
+                ty: IrType::Char,
+                tensor: None,
+                object: None,
+                kind: IrExprKind::Integer(*value as i64),
+            }),
         }
     }
 
@@ -1384,7 +1450,7 @@ impl Lowerer {
             self.diagnostics.error(
                 Some(span),
                 format!(
-                    "LLVM IR V0 exige deux operandes du meme type, recu {} et {}",
+                    "LLVM IR V1 exige deux operandes du meme type, recu {} et {}",
                     left.ty, right.ty
                 ),
                 Some("ajoute un cast explicite ou aligne les annotations de type"),
@@ -1394,7 +1460,7 @@ impl Lowerer {
 
         if matches!(op, IrBinaryOp::And | IrBinaryOp::Or) && left.ty != IrType::Bool {
             self.diagnostics
-                .error(Some(span), "and/or LLVM IR V0 exigent Bool", None);
+                .error(Some(span), "and/or LLVM IR V1 exigent Bool", None);
             return None;
         }
 
@@ -1420,10 +1486,15 @@ impl Lowerer {
         expected: Option<IrType>,
     ) -> Option<IrExpr> {
         if !type_args.is_empty() {
+            if let Expr::Identifier { name, .. } = callee
+                && matches!(name.as_str(), "cast" | "quantize" | "dequantize")
+            {
+                return self.lower_conversion_builtin(name, type_args, args, span, scope);
+            }
             self.unsupported(
                 span,
-                "appel generique non supporte par LLVM IR V0",
-                "cast<T> et quantize<T> seront abaisses plus tard",
+                "appel generique non supporte par LLVM IR V1",
+                "seuls cast<T>, quantize<T> et dequantize<T> sont disponibles",
             );
             return None;
         }
@@ -1439,7 +1510,7 @@ impl Lowerer {
                 let Expr::Identifier { name: owner, .. } = object.as_ref() else {
                     self.unsupported(
                         span,
-                        "callee membre complexe non supporte par LLVM IR V0",
+                        "callee membre complexe non supporte par LLVM IR V1",
                         "utilise NomModele.forward(...) ou NomClasse.methode(...) pour ce jalon",
                     );
                     return None;
@@ -1530,7 +1601,7 @@ impl Lowerer {
             _ => {
                 self.unsupported(
                     span,
-                    "callee complexe non supporte par LLVM IR V0",
+                    "callee complexe non supporte par LLVM IR V1",
                     "utilise un appel direct de fonction top-level",
                 );
                 return None;
@@ -1570,7 +1641,7 @@ impl Lowerer {
         {
             self.unsupported(
                 span,
-                format!("{name}(...) exige un contexte Tensor explicite en LLVM IR V0"),
+                format!("{name}(...) exige un contexte Tensor explicite en LLVM IR V1"),
                 "exemple: x: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)",
             );
             return None;
@@ -1579,7 +1650,7 @@ impl Lowerer {
         let Some(signature) = self.signatures.get(&name).cloned() else {
             self.unsupported(
                 span,
-                format!("fonction `{name}` non emise en LLVM IR V0"),
+                format!("fonction `{name}` non emise en LLVM IR V1"),
                 "seuls les appels aux fonctions top-level Jkatems sont supportes",
             );
             return None;
@@ -1663,7 +1734,7 @@ impl Lowerer {
         let Some(signature) = self.signatures.get(&signature_name).cloned() else {
             self.unsupported(
                 span,
-                format!("methode `{signature_name}` non emise en LLVM IR V0"),
+                format!("methode `{signature_name}` non emise en LLVM IR V1"),
                 "verifie la classe concrete ou ses parents",
             );
             return None;
@@ -1941,7 +2012,7 @@ impl Lowerer {
         if ty == IrType::Void || ty == IrType::Tensor {
             self.diagnostics.error(
                 Some(span),
-                format!("{name} runtime V0 ne peut pas lire {ty}"),
+                format!("{name} runtime V1 ne peut pas lire {ty}"),
                 Some("types supportes: Bool, entiers, Float32, Float64 et String"),
             );
             return None;
@@ -1963,7 +2034,7 @@ impl Lowerer {
             self.diagnostics.error(
                 Some(span),
                 format!("print attend 1 argument, {} recu(s)", args.len()),
-                Some("runtime V0: print accepte scalaires, String et Tensor local"),
+                Some("runtime V1: print accepte scalaires, String et Tensor local"),
             );
             return None;
         }
@@ -1972,7 +2043,7 @@ impl Lowerer {
         if !is_printable_type(value.ty) {
             self.diagnostics.error(
                 Some(args[0].span()),
-                format!("print runtime V0 ne supporte pas {}", value.ty),
+                format!("print runtime V1 ne supporte pas {}", value.ty),
                 Some("types supportes: Bool, entiers, Float32, Float64, String, Tensor"),
             );
             return None;
@@ -2046,7 +2117,7 @@ impl Lowerer {
                 if left.shape.len() != 2 || right.shape.len() != 2 {
                     self.unsupported(
                         span,
-                        "matmul LLVM IR V0 exige deux tenseurs 2D compatibles",
+                        "matmul LLVM IR V1 exige deux tenseurs 2D compatibles",
                         "exemple: [m, k] x [k, n] -> [m, n]",
                     );
                     return None;
@@ -2057,7 +2128,7 @@ impl Lowerer {
                 {
                     self.unsupported(
                         span,
-                        "matmul LLVM IR V0 exige deux tenseurs 2D compatibles",
+                        "matmul LLVM IR V1 exige deux tenseurs 2D compatibles",
                         "exemple: [m, k] x [k, n] -> [m, n]",
                     );
                     return None;
@@ -2065,7 +2136,7 @@ impl Lowerer {
                 if left.element != right.element {
                     self.unsupported(
                         span,
-                        "matmul LLVM IR V0 exige deux tenseurs du meme element",
+                        "matmul LLVM IR V1 exige deux tenseurs du meme element",
                         "convertis explicitement avant matmul",
                     );
                     return None;
@@ -2092,7 +2163,7 @@ impl Lowerer {
                 ) {
                     self.unsupported(
                         span,
-                        "softmax LLVM IR V0 exige Tensor<Float32> ou Tensor<Float64>",
+                        "softmax LLVM IR V1 exige Tensor<Float32> ou Tensor<Float64>",
                         "convertis le tenseur avant softmax",
                     );
                     return None;
@@ -2125,6 +2196,10 @@ impl Lowerer {
                     storage: TensorStorage::Dense,
                 }
             }
+            IrTensorOp::Quantize | IrTensorOp::Dequantize => {
+                let input = lowered_args[0].tensor.as_ref()?;
+                input.clone()
+            }
         };
 
         Some(IrExpr {
@@ -2134,6 +2209,76 @@ impl Lowerer {
             kind: IrExprKind::TensorOp {
                 op,
                 args: lowered_args,
+            },
+        })
+    }
+
+    fn lower_conversion_builtin(
+        &mut self,
+        name: &str,
+        type_args: &[TypeRef],
+        args: &[Expr],
+        span: Span,
+        scope: &Scope,
+    ) -> Option<IrExpr> {
+        if type_args.len() != 1 || args.len() != 1 {
+            self.diagnostics.error(
+                Some(span),
+                format!("{name}<T> exige un type cible et exactement une valeur"),
+                None,
+            );
+            return None;
+        }
+
+        if name == "cast" {
+            let target = self.lower_type(&type_args[0])?;
+            let value = self.lower_expr(&args[0], scope, None)?;
+            let scalar = |ty: IrType| ty.is_integer() || ty.is_float() || ty == IrType::Char;
+            if !scalar(target) || !scalar(value.ty) {
+                self.diagnostics.error(
+                    Some(span),
+                    format!("cast<{target}> ne peut pas convertir {}", value.ty),
+                    Some("cast<T> accepte les types numeriques et Char"),
+                );
+                return None;
+            }
+            return Some(IrExpr {
+                ty: target,
+                tensor: None,
+                object: None,
+                kind: IrExprKind::Cast {
+                    value: Box::new(value),
+                },
+            });
+        }
+
+        let target = self.tensor_element_from_type(&type_args[0])?;
+        let value = self.lower_expr(&args[0], scope, Some(IrType::Tensor))?;
+        if value.ty != IrType::Tensor {
+            self.diagnostics.error(
+                Some(args[0].span()),
+                format!("{name}<T> attend un Tensor"),
+                None,
+            );
+            return None;
+        }
+        let source = value.tensor.as_ref()?;
+        let info = TensorInfo {
+            element: target,
+            shape: source.shape.clone(),
+            storage: source.storage.clone(),
+        };
+        Some(IrExpr {
+            ty: IrType::Tensor,
+            tensor: Some(info),
+            object: None,
+            kind: IrExprKind::TensorOp {
+                op: if name == "quantize" {
+                    IrTensorOp::Quantize
+                } else {
+                    IrTensorOp::Dequantize
+                },
+                args: vec![value],
             },
         })
     }
@@ -2154,7 +2299,7 @@ impl Lowerer {
         let TypeRef::Named { name, span } = ty else {
             self.unsupported(
                 ty.span(),
-                format!("type `{ty}` non supporte par LLVM IR V0"),
+                format!("type `{ty}` non supporte par LLVM IR V1"),
                 "ce jalon accepte les scalaires primitifs, String et Tensor dense local",
             );
             return None;
@@ -2163,7 +2308,9 @@ impl Lowerer {
         let lowered = match name.as_str() {
             "Void" => IrType::Void,
             "Bool" => IrType::Bool,
+            "Char" => IrType::Char,
             "String" => IrType::String,
+            "Int4" => IrType::Int4,
             "Int8" => IrType::Int8,
             "Int16" => IrType::Int16,
             "Int32" => IrType::Int32,
@@ -2172,20 +2319,15 @@ impl Lowerer {
             "UInt16" => IrType::UInt16,
             "UInt32" => IrType::UInt32,
             "UInt64" => IrType::UInt64,
+            "Float4" => IrType::Float4,
+            "Float8" => IrType::Float8,
+            "Float16" => IrType::Float16,
             "Float32" => IrType::Float32,
             "Float64" => IrType::Float64,
-            "Float16" | "Float8" | "Float4" | "Int4" => {
-                self.unsupported(
-                    *span,
-                    format!("type `{name}` reserve aux optimisations IA futures"),
-                    "LLVM IR V0 commence avec Int8/16/32/64, UInt8/16/32/64, Float32, Float64, String et Tensor dense local",
-                );
-                return None;
-            }
             _ => {
                 self.unsupported(
                     *span,
-                    format!("type `{name}` non supporte par LLVM IR V0"),
+                    format!("type `{name}` non supporte par LLVM IR V1"),
                     "utilise un type scalaire primitif, String ou Tensor dense local pour ce jalon",
                 );
                 return None;
@@ -2214,7 +2356,7 @@ impl Lowerer {
         let TypeRef::Generic { name, args, span } = ty else {
             self.unsupported(
                 ty.span(),
-                format!("type `{ty}` non supporte comme Tensor LLVM IR V0"),
+                format!("type `{ty}` non supporte comme Tensor LLVM IR V1"),
                 "utilise Tensor<Element, shape=[...]>",
             );
             return None;
@@ -2223,7 +2365,7 @@ impl Lowerer {
         if name != "Tensor" && name != "SparseTensor" {
             self.unsupported(
                 *span,
-                format!("type `{name}` non supporte comme Tensor LLVM IR V0"),
+                format!("type `{name}` non supporte comme Tensor LLVM IR V1"),
                 "seuls Tensor dense et SparseTensor dense-backed sont executables pour ce jalon",
             );
             return None;
@@ -2239,7 +2381,7 @@ impl Lowerer {
         let Some(element) = element.and_then(|ty| self.tensor_element_from_type(ty)) else {
             self.unsupported(
                 *span,
-                "Tensor LLVM IR V0 exige un element numerique supporte",
+                "Tensor LLVM IR V1 exige un element numerique supporte",
                 "utilise Int8/16/32/64, UInt8/16/32/64, Float32 ou Float64",
             );
             return None;
@@ -2263,7 +2405,7 @@ impl Lowerer {
         let Some(shape) = shape else {
             self.unsupported(
                 *span,
-                "Tensor LLVM IR V0 exige shape=[...]",
+                "Tensor LLVM IR V1 exige shape=[...]",
                 "exemple: Tensor<Int32, shape=[2, 2]>",
             );
             return None;
@@ -2276,7 +2418,7 @@ impl Lowerer {
         {
             self.unsupported(
                 *span,
-                "shape Tensor invalide pour LLVM IR V0",
+                "shape Tensor invalide pour LLVM IR V1",
                 "les dimensions doivent etre strictement positives",
             );
             return None;
@@ -2292,7 +2434,7 @@ impl Lowerer {
             }) else {
                 self.unsupported(
                     *span,
-                    "SparseTensor LLVM IR V0 exige pattern=\"...\"",
+                    "SparseTensor LLVM IR V1 exige pattern=\"...\"",
                     "exemple: SparseTensor<Int32, shape=[2, 2], pattern=\"coo\">",
                 );
                 return None;
@@ -2313,13 +2455,14 @@ impl Lowerer {
         let TypeRef::Named { name, span } = ty else {
             self.unsupported(
                 ty.span(),
-                "element Tensor generique non supporte par LLVM IR V0",
+                "element Tensor generique non supporte par LLVM IR V1",
                 "utilise un type numerique nomme",
             );
             return None;
         };
 
         match name.as_str() {
+            "Int4" => Some(TensorElement::Int4),
             "Int8" => Some(TensorElement::Int8),
             "Int16" => Some(TensorElement::Int16),
             "Int32" => Some(TensorElement::Int32),
@@ -2328,12 +2471,15 @@ impl Lowerer {
             "UInt16" => Some(TensorElement::UInt16),
             "UInt32" => Some(TensorElement::UInt32),
             "UInt64" => Some(TensorElement::UInt64),
+            "Float4" => Some(TensorElement::Float4),
+            "Float8" => Some(TensorElement::Float8),
+            "Float16" => Some(TensorElement::Float16),
             "Float32" => Some(TensorElement::Float32),
             "Float64" => Some(TensorElement::Float64),
             _ => {
                 self.unsupported(
                     *span,
-                    format!("element Tensor `{name}` non supporte par LLVM IR V0"),
+                    format!("element Tensor `{name}` non supporte par LLVM IR V1"),
                     "utilise Int8/16/32/64, UInt8/16/32/64, Float32 ou Float64",
                 );
                 None
@@ -2357,7 +2503,7 @@ impl Lowerer {
         else {
             self.unsupported(
                 initializer.span(),
-                "Tensor LLVM IR V0 exige tensor(...), sparse_tensor(...), sparse_coo(...) ou sparse_csr(...) comme initialiseur",
+                "Tensor LLVM IR V1 exige tensor(...), sparse_tensor(...), sparse_coo(...) ou sparse_csr(...) comme initialiseur",
                 "exemple: x: Tensor<Int32, shape=[2, 2]> = tensor(1, 2, 3, 4)",
             );
             return None;
@@ -2366,7 +2512,7 @@ impl Lowerer {
         if !type_args.is_empty() {
             self.unsupported(
                 *span,
-                "tensor(...) LLVM IR V0 ne prend pas d'arguments generiques",
+                "tensor(...) LLVM IR V1 ne prend pas d'arguments generiques",
                 "la forme et l'element viennent du type de la variable",
             );
             return None;
@@ -2394,7 +2540,7 @@ impl Lowerer {
                 self.unsupported(
                     initializer.span(),
                     format!(
-                        "{} LLVM IR V0 a un constructeur incompatible",
+                        "{} LLVM IR V1 a un constructeur incompatible",
                         tensor_kind_name(info)
                     ),
                     "utilise tensor(...), sparse_coo(...), sparse_csr(...), ou sparse_tensor(...) comme fallback debug",
@@ -2606,8 +2752,10 @@ fn is_printable_type(ty: IrType) -> bool {
     matches!(
         ty,
         IrType::Bool
+            | IrType::Char
             | IrType::String
             | IrType::Tensor
+            | IrType::Int4
             | IrType::Int8
             | IrType::Int16
             | IrType::Int32
@@ -2616,6 +2764,9 @@ fn is_printable_type(ty: IrType) -> bool {
             | IrType::UInt16
             | IrType::UInt32
             | IrType::UInt64
+            | IrType::Float4
+            | IrType::Float8
+            | IrType::Float16
             | IrType::Float32
             | IrType::Float64
     )
@@ -2681,7 +2832,9 @@ fn stmt_always_returns(stmt: &IrStmt) -> bool {
         | IrStmt::Break
         | IrStmt::Continue
         | IrStmt::While { .. }
-        | IrStmt::For { .. } => false,
+        | IrStmt::For { .. }
+        | IrStmt::Profile { .. }
+        | IrStmt::Try { .. } => false,
     }
 }
 
@@ -2702,7 +2855,9 @@ fn stmt_terminates_block(stmt: &IrStmt) -> bool {
         | IrStmt::FieldAssign { .. }
         | IrStmt::Expr(_)
         | IrStmt::While { .. }
-        | IrStmt::For { .. } => false,
+        | IrStmt::For { .. }
+        | IrStmt::Profile { .. }
+        | IrStmt::Try { .. } => false,
     }
 }
 

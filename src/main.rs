@@ -153,6 +153,10 @@ fn run() -> Result<(), ExitCode> {
             print_help();
             Ok(())
         }
+        "-V" | "--version" | "version" => {
+            println!("Jkatems V1");
+            Ok(())
+        }
         path if path.ends_with(".jk") => {
             ensure_no_extra_args(args)?;
             check_file(PathBuf::from(path), OutputMode::Check)
@@ -1200,6 +1204,13 @@ fn collect_stmt_metrics(stmt: &ir::IrStmt, metrics: &mut FineMetrics) {
             collect_body_metrics(body, metrics);
         }
         ir::IrStmt::Return(Some(expr)) => collect_expr_metrics(expr, metrics),
+        ir::IrStmt::Try {
+            body, catch_body, ..
+        } => {
+            collect_body_metrics(body, metrics);
+            collect_body_metrics(catch_body, metrics);
+        }
+        ir::IrStmt::Profile { body } => collect_body_metrics(body, metrics),
         ir::IrStmt::Break | ir::IrStmt::Continue | ir::IrStmt::Return(None) => {}
     }
 }
@@ -1223,7 +1234,9 @@ fn collect_expr_metrics(expr: &ir::IrExpr, metrics: &mut FineMetrics) {
                 collect_expr_metrics(arg, metrics);
             }
         }
-        ir::IrExprKind::Unary { expr, .. } | ir::IrExprKind::Read { prompt: expr } => {
+        ir::IrExprKind::Unary { expr, .. }
+        | ir::IrExprKind::Cast { value: expr }
+        | ir::IrExprKind::Read { prompt: expr } => {
             collect_expr_metrics(expr, metrics);
         }
         ir::IrExprKind::Binary { left, right, .. } => {
@@ -1281,9 +1294,14 @@ fn tensor_static_bytes(info: &ir::TensorInfo) -> Option<u64> {
 
 fn tensor_element_byte_size(element: ir::TensorElement) -> usize {
     match element {
-        ir::TensorElement::Int8 | ir::TensorElement::UInt8 => 1,
+        ir::TensorElement::Int4 | ir::TensorElement::Int8 | ir::TensorElement::UInt8 => 1,
         ir::TensorElement::Int16 | ir::TensorElement::UInt16 => 2,
-        ir::TensorElement::Int32 | ir::TensorElement::UInt32 | ir::TensorElement::Float32 => 4,
+        ir::TensorElement::Int32
+        | ir::TensorElement::UInt32
+        | ir::TensorElement::Float4
+        | ir::TensorElement::Float8
+        | ir::TensorElement::Float16
+        | ir::TensorElement::Float32 => 4,
         ir::TensorElement::Int64 | ir::TensorElement::UInt64 | ir::TensorElement::Float64 => 8,
     }
 }
@@ -2541,11 +2559,11 @@ fn print_ast(path: &Path, source: &str) -> Result<(), ExitCode> {
 }
 
 fn check_only(path: &Path, source: &str) -> Result<(), ExitCode> {
-    match check_source(source) {
+    match compile_source_to_llvm_ir(source) {
         Ok(output) => {
             print_diagnostics(path, &output.warnings);
             println!(
-                "OK: {} est valide pour le compilateur Jkatems V0",
+                "OK: {} est valide et compilable par Jkatems V1 (LLVM)",
                 path.display()
             );
             Ok(())
@@ -2573,11 +2591,11 @@ fn print_package_usage() {
 
 fn print_help() {
     println!(
-        r#"Jkatems V0
+        r#"Jkatems V1
 
 Usage:
   jkatems check <fichier.jk>
-      Verifie lexer, parser et semantique.
+      Verifie lexer, parser, semantique, lowering et generation LLVM.
   jkatems tokens <fichier.jk>
       Affiche les tokens du fichier.
   jkatems ast <fichier.jk>
@@ -2608,6 +2626,8 @@ Usage:
       Alias de check.
   jkatems --help
       Affiche cette aide.
+  jkatems --version
+      Affiche la version V1 du compilateur.
 
 Options compare rapides:
   --opt=none|safe|ai|aggressive    Niveau d'optimisation IR, ai par defaut.

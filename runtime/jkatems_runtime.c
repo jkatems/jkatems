@@ -1,8 +1,10 @@
 #include <stdint.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct {
     void *data;
@@ -57,6 +59,10 @@ enum {
     JKT_DTYPE_U64 = 8,
     JKT_DTYPE_F32 = 9,
     JKT_DTYPE_F64 = 10,
+    JKT_DTYPE_I4 = 11,
+    JKT_DTYPE_F4 = 12,
+    JKT_DTYPE_F8 = 13,
+    JKT_DTYPE_F16 = 14,
 };
 
 enum {
@@ -90,6 +96,9 @@ static uint64_t jkt_model_save_calls = 0;
 static uint64_t jkt_model_file_loads = 0;
 static uint64_t jkt_model_cache_hits = 0;
 static jkt_arena jkt_default_arena = {0};
+static jmp_buf *jkt_try_stack[64] = {0};
+static uint32_t jkt_try_depth = 0;
+static char jkt_try_error_message[512] = {0};
 
 void jkt_print_i64(int64_t value);
 void jkt_print_u64(uint64_t value);
@@ -102,8 +111,42 @@ static void jkt_flush_stdout(void) {
 }
 
 void jkt_runtime_error(const char *message) {
+    if (jkt_try_depth > 0) {
+        snprintf(jkt_try_error_message, sizeof(jkt_try_error_message), "%s",
+                 message == NULL ? "runtime error" : message);
+        longjmp(*jkt_try_stack[jkt_try_depth - 1], 1);
+    }
     fprintf(stderr, "%s\n", message);
     exit(1);
+}
+
+void *jkt_try_buffer_alloc(void) {
+    jmp_buf *buffer = (jmp_buf *)calloc(1, sizeof(jmp_buf));
+    if (buffer == NULL) {
+        jkt_runtime_error("runtime error: allocation try/catch impossible");
+    }
+    return buffer;
+}
+
+void jkt_try_buffer_free(void *buffer) {
+    free(buffer);
+}
+
+void jkt_try_push(void *buffer) {
+    if (buffer == NULL || jkt_try_depth >= 64) {
+        jkt_runtime_error("runtime error: profondeur try/catch invalide");
+    }
+    jkt_try_stack[jkt_try_depth++] = (jmp_buf *)buffer;
+}
+
+void jkt_try_pop(void) {
+    if (jkt_try_depth > 0) {
+        jkt_try_stack[--jkt_try_depth] = NULL;
+    }
+}
+
+const char *jkt_try_error(void) {
+    return jkt_try_error_message;
 }
 
 const char *jkt_runtime_version(void) {
@@ -143,6 +186,17 @@ void jkt_runtime_diagnostics(void) {
            (unsigned long long)jkt_model_save_calls,
            (unsigned long long)jkt_model_file_loads,
            (unsigned long long)jkt_model_cache_hits);
+}
+
+int64_t jkt_profile_begin(void) {
+    return (int64_t)clock();
+}
+
+void jkt_profile_end(int64_t started) {
+    double milliseconds =
+        ((double)((int64_t)clock() - started) * 1000.0) / (double)CLOCKS_PER_SEC;
+    printf("profile: %.3f ms\n", milliseconds);
+    jkt_flush_stdout();
 }
 
 static void jkt_tensor_note_alloc(uint64_t byte_size) {
@@ -561,6 +615,14 @@ static const char *jkt_dtype_name(int32_t dtype) {
         return "Float32";
     case JKT_DTYPE_F64:
         return "Float64";
+    case JKT_DTYPE_I4:
+        return "Int4";
+    case JKT_DTYPE_F4:
+        return "Float4";
+    case JKT_DTYPE_F8:
+        return "Float8";
+    case JKT_DTYPE_F16:
+        return "Float16";
     default:
         return "Unknown";
     }
@@ -569,6 +631,7 @@ static const char *jkt_dtype_name(int32_t dtype) {
 static uint64_t jkt_dtype_size(int32_t dtype) {
     switch (dtype) {
     case JKT_DTYPE_I8:
+    case JKT_DTYPE_I4:
     case JKT_DTYPE_U8:
         return 1;
     case JKT_DTYPE_I16:
@@ -577,6 +640,9 @@ static uint64_t jkt_dtype_size(int32_t dtype) {
     case JKT_DTYPE_I32:
     case JKT_DTYPE_U32:
     case JKT_DTYPE_F32:
+    case JKT_DTYPE_F4:
+    case JKT_DTYPE_F8:
+    case JKT_DTYPE_F16:
         return 4;
     case JKT_DTYPE_I64:
     case JKT_DTYPE_U64:
@@ -590,6 +656,7 @@ static uint64_t jkt_dtype_size(int32_t dtype) {
 
 static int jkt_tensor_value_is_zero(const jkt_tensor_desc *tensor, int64_t index) {
     switch (tensor->dtype) {
+    case JKT_DTYPE_I4:
     case JKT_DTYPE_I8:
         return ((int8_t *)tensor->data)[index] == 0;
     case JKT_DTYPE_I16:
@@ -606,6 +673,9 @@ static int jkt_tensor_value_is_zero(const jkt_tensor_desc *tensor, int64_t index
         return ((uint32_t *)tensor->data)[index] == 0;
     case JKT_DTYPE_U64:
         return ((uint64_t *)tensor->data)[index] == 0;
+    case JKT_DTYPE_F4:
+    case JKT_DTYPE_F8:
+    case JKT_DTYPE_F16:
     case JKT_DTYPE_F32:
         return ((float *)tensor->data)[index] == 0.0f;
     case JKT_DTYPE_F64:
@@ -659,11 +729,11 @@ void jkt_sparse_finalize(jkt_tensor_desc *tensor) {
     }
     jkt_tensor_require_data(tensor, "sparse_tensor");
     if (tensor->rank != 2) {
-        jkt_runtime_error("runtime error: SparseTensor V0 exige rank 2");
+        jkt_runtime_error("runtime error: SparseTensor V1 exige rank 2");
     }
     if (tensor->pattern == NULL ||
         (strcmp(tensor->pattern, "coo") != 0 && strcmp(tensor->pattern, "csr") != 0)) {
-        jkt_runtime_error("runtime error: SparseTensor V0 exige pattern coo ou csr");
+        jkt_runtime_error("runtime error: SparseTensor V1 exige pattern coo ou csr");
     }
 
     int64_t nnz = 0;
@@ -818,6 +888,70 @@ void jkt_sparse_to_dense(jkt_tensor_desc *dest, const jkt_tensor_desc *source) {
     dest->storage = JKT_STORAGE_DENSE;
     dest->pattern = NULL;
     jkt_tensor_copy_dense_payload_from_any(dest, source);
+}
+
+static double jkt_tensor_get_numeric(const jkt_tensor_desc *tensor, int64_t index) {
+    switch (tensor->dtype) {
+    case JKT_DTYPE_I4:
+    case JKT_DTYPE_I8: return ((int8_t *)tensor->data)[index];
+    case JKT_DTYPE_I16: return ((int16_t *)tensor->data)[index];
+    case JKT_DTYPE_I32: return ((int32_t *)tensor->data)[index];
+    case JKT_DTYPE_I64: return (double)((int64_t *)tensor->data)[index];
+    case JKT_DTYPE_U8: return ((uint8_t *)tensor->data)[index];
+    case JKT_DTYPE_U16: return ((uint16_t *)tensor->data)[index];
+    case JKT_DTYPE_U32: return ((uint32_t *)tensor->data)[index];
+    case JKT_DTYPE_U64: return (double)((uint64_t *)tensor->data)[index];
+    case JKT_DTYPE_F4:
+    case JKT_DTYPE_F8:
+    case JKT_DTYPE_F16:
+    case JKT_DTYPE_F32: return ((float *)tensor->data)[index];
+    case JKT_DTYPE_F64: return ((double *)tensor->data)[index];
+    default: jkt_runtime_error("runtime error: dtype source de cast inconnu");
+    }
+    return 0.0;
+}
+
+static void jkt_tensor_set_numeric(jkt_tensor_desc *tensor, int64_t index, double value) {
+    switch (tensor->dtype) {
+    case JKT_DTYPE_I4:
+        if (value < -8.0) value = -8.0;
+        if (value > 7.0) value = 7.0;
+        ((int8_t *)tensor->data)[index] = (int8_t)value;
+        break;
+    case JKT_DTYPE_I8: ((int8_t *)tensor->data)[index] = (int8_t)value; break;
+    case JKT_DTYPE_I16: ((int16_t *)tensor->data)[index] = (int16_t)value; break;
+    case JKT_DTYPE_I32: ((int32_t *)tensor->data)[index] = (int32_t)value; break;
+    case JKT_DTYPE_I64: ((int64_t *)tensor->data)[index] = (int64_t)value; break;
+    case JKT_DTYPE_U8: ((uint8_t *)tensor->data)[index] = (uint8_t)value; break;
+    case JKT_DTYPE_U16: ((uint16_t *)tensor->data)[index] = (uint16_t)value; break;
+    case JKT_DTYPE_U32: ((uint32_t *)tensor->data)[index] = (uint32_t)value; break;
+    case JKT_DTYPE_U64: ((uint64_t *)tensor->data)[index] = (uint64_t)value; break;
+    case JKT_DTYPE_F4:
+    case JKT_DTYPE_F8:
+    case JKT_DTYPE_F16:
+    case JKT_DTYPE_F32: ((float *)tensor->data)[index] = (float)value; break;
+    case JKT_DTYPE_F64: ((double *)tensor->data)[index] = value; break;
+    default: jkt_runtime_error("runtime error: dtype cible de cast inconnu");
+    }
+}
+
+void jkt_tensor_cast(jkt_tensor_desc *dest, const jkt_tensor_desc *source) {
+    jkt_tensor_require_data(dest, "cast Tensor destination");
+    jkt_tensor_require_data(source, "cast Tensor source");
+    if (!jkt_tensor_is_dense_backed(dest) || !jkt_tensor_is_dense_backed(source)) {
+        jkt_runtime_error("runtime error: quantize/dequantize sparse non supporte");
+    }
+    if (dest->rank != source->rank || dest->element_count != source->element_count) {
+        jkt_runtime_error("runtime error: shape incompatible dans cast Tensor");
+    }
+    for (int64_t dimension = 0; dimension < dest->rank; dimension++) {
+        if (dest->shape[dimension] != source->shape[dimension]) {
+            jkt_runtime_error("runtime error: shape incompatible dans cast Tensor");
+        }
+    }
+    for (int64_t index = 0; index < dest->element_count; index++) {
+        jkt_tensor_set_numeric(dest, index, jkt_tensor_get_numeric(source, index));
+    }
 }
 
 static void jkt_tensor_require_same_shape(const jkt_tensor_desc *dest,
@@ -1291,6 +1425,7 @@ void jkt_tensor_assign(jkt_tensor_desc *dest, const jkt_tensor_desc *source) {
 
 static void jkt_tensor_print_value(const jkt_tensor_desc *tensor, int64_t index) {
     switch (tensor->dtype) {
+    case JKT_DTYPE_I4:
     case JKT_DTYPE_I8:
         jkt_print_i64(((int8_t *)tensor->data)[index]);
         break;
@@ -1315,6 +1450,9 @@ static void jkt_tensor_print_value(const jkt_tensor_desc *tensor, int64_t index)
     case JKT_DTYPE_U64:
         jkt_print_u64(((uint64_t *)tensor->data)[index]);
         break;
+    case JKT_DTYPE_F4:
+    case JKT_DTYPE_F8:
+    case JKT_DTYPE_F16:
     case JKT_DTYPE_F32:
         jkt_print_f64(((float *)tensor->data)[index]);
         break;
@@ -1328,6 +1466,9 @@ static void jkt_tensor_print_value(const jkt_tensor_desc *tensor, int64_t index)
 
 static void jkt_tensor_print_zero(int32_t dtype) {
     switch (dtype) {
+    case JKT_DTYPE_F4:
+    case JKT_DTYPE_F8:
+    case JKT_DTYPE_F16:
     case JKT_DTYPE_F32:
     case JKT_DTYPE_F64:
         jkt_print_f64(0.0);
@@ -1497,6 +1638,7 @@ void jkt_tensor_matmul(jkt_tensor_desc *dest, const jkt_tensor_desc *left,
 
     if (left_sparse && right_sparse) {
         switch (dest->dtype) {
+        case JKT_DTYPE_I4:
         case JKT_DTYPE_I8:
             JKT_SPARSE_SPARSE_MATMUL_TYPED(int8_t);
             break;
@@ -1521,6 +1663,9 @@ void jkt_tensor_matmul(jkt_tensor_desc *dest, const jkt_tensor_desc *left,
         case JKT_DTYPE_U64:
             JKT_SPARSE_SPARSE_MATMUL_TYPED(uint64_t);
             break;
+        case JKT_DTYPE_F4:
+        case JKT_DTYPE_F8:
+        case JKT_DTYPE_F16:
         case JKT_DTYPE_F32:
             JKT_SPARSE_SPARSE_MATMUL_TYPED(float);
             break;
@@ -1535,6 +1680,7 @@ void jkt_tensor_matmul(jkt_tensor_desc *dest, const jkt_tensor_desc *left,
 
     if (left_sparse) {
         switch (dest->dtype) {
+        case JKT_DTYPE_I4:
         case JKT_DTYPE_I8:
             JKT_SPARSE_DENSE_MATMUL_TYPED(int8_t);
             break;
@@ -1559,6 +1705,9 @@ void jkt_tensor_matmul(jkt_tensor_desc *dest, const jkt_tensor_desc *left,
         case JKT_DTYPE_U64:
             JKT_SPARSE_DENSE_MATMUL_TYPED(uint64_t);
             break;
+        case JKT_DTYPE_F4:
+        case JKT_DTYPE_F8:
+        case JKT_DTYPE_F16:
         case JKT_DTYPE_F32:
             JKT_SPARSE_DENSE_MATMUL_TYPED(float);
             break;
@@ -1573,6 +1722,7 @@ void jkt_tensor_matmul(jkt_tensor_desc *dest, const jkt_tensor_desc *left,
 
     if (right_sparse) {
         switch (dest->dtype) {
+        case JKT_DTYPE_I4:
         case JKT_DTYPE_I8:
             JKT_DENSE_SPARSE_MATMUL_TYPED(int8_t);
             break;
@@ -1597,6 +1747,9 @@ void jkt_tensor_matmul(jkt_tensor_desc *dest, const jkt_tensor_desc *left,
         case JKT_DTYPE_U64:
             JKT_DENSE_SPARSE_MATMUL_TYPED(uint64_t);
             break;
+        case JKT_DTYPE_F4:
+        case JKT_DTYPE_F8:
+        case JKT_DTYPE_F16:
         case JKT_DTYPE_F32:
             JKT_DENSE_SPARSE_MATMUL_TYPED(float);
             break;
@@ -1610,6 +1763,7 @@ void jkt_tensor_matmul(jkt_tensor_desc *dest, const jkt_tensor_desc *left,
     }
 
     switch (dest->dtype) {
+    case JKT_DTYPE_I4:
     case JKT_DTYPE_I8:
         JKT_MATMUL_TYPED(int8_t);
         break;
@@ -1634,6 +1788,9 @@ void jkt_tensor_matmul(jkt_tensor_desc *dest, const jkt_tensor_desc *left,
     case JKT_DTYPE_U64:
         JKT_MATMUL_TYPED(uint64_t);
         break;
+    case JKT_DTYPE_F4:
+    case JKT_DTYPE_F8:
+    case JKT_DTYPE_F16:
     case JKT_DTYPE_F32:
         JKT_MATMUL_TYPED(float);
         break;
@@ -1732,6 +1889,7 @@ void jkt_tensor_relu(jkt_tensor_desc *dest, const jkt_tensor_desc *input) {
             return;
         }
         switch (dest->dtype) {
+        case JKT_DTYPE_I4:
         case JKT_DTYPE_I8:
             JKT_SPARSE_RELU_SIGNED(int8_t);
             break;
@@ -1756,6 +1914,9 @@ void jkt_tensor_relu(jkt_tensor_desc *dest, const jkt_tensor_desc *input) {
         case JKT_DTYPE_U64:
             JKT_SPARSE_RELU_UNSIGNED(uint64_t);
             break;
+        case JKT_DTYPE_F4:
+        case JKT_DTYPE_F8:
+        case JKT_DTYPE_F16:
         case JKT_DTYPE_F32:
             JKT_SPARSE_RELU_SIGNED(float);
             break;
@@ -1769,6 +1930,7 @@ void jkt_tensor_relu(jkt_tensor_desc *dest, const jkt_tensor_desc *input) {
     }
 
     switch (dest->dtype) {
+    case JKT_DTYPE_I4:
     case JKT_DTYPE_I8:
         JKT_RELU_SIGNED(int8_t);
         break;
@@ -1793,6 +1955,9 @@ void jkt_tensor_relu(jkt_tensor_desc *dest, const jkt_tensor_desc *input) {
     case JKT_DTYPE_U64:
         JKT_RELU_UNSIGNED(uint64_t);
         break;
+    case JKT_DTYPE_F4:
+    case JKT_DTYPE_F8:
+    case JKT_DTYPE_F16:
     case JKT_DTYPE_F32:
         JKT_RELU_SIGNED(float);
         break;
@@ -1886,6 +2051,16 @@ void jkt_tensor_softmax(jkt_tensor_desc *dest, const jkt_tensor_desc *input) {
 
 void jkt_print_bool(uint8_t value) {
     puts(value ? "true" : "false");
+}
+
+void jkt_print_char(uint32_t value) {
+    if (value <= 0x7f) {
+        putchar((int)value);
+    } else {
+        printf("U+%04X", value);
+    }
+    putchar('\n');
+    jkt_flush_stdout();
 }
 
 void jkt_print_i64(int64_t value) {
@@ -2008,6 +2183,15 @@ uint8_t jkt_read_bool(const char *prompt) {
         jkt_runtime_error("runtime error: lecture utilisateur invalide");
     }
     return value != 0 ? 1 : 0;
+}
+
+uint32_t jkt_read_char(const char *prompt) {
+    unsigned char value = 0;
+    jkt_prompt(prompt);
+    if (scanf(" %c", &value) != 1) {
+        jkt_runtime_error("runtime error: lecture Char invalide");
+    }
+    return value;
 }
 
 char *jkt_read_string(const char *prompt) {
